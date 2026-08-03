@@ -7,59 +7,6 @@ import datetime
 def main():
     st.set_page_config(page_title="Welcome Quantum AI Portfolio", layout="wide")
 
-    # Theme selector
-    theme = st.sidebar.selectbox("Select Theme", ["Light", "Dark"])
-
-    if theme == "Dark":
-        bg_color = "#121212"
-        text_color = "white"
-        input_bg = "#1e1e1e"
-        border_color = "#444"
-        chart_bg = "#1e1e1e"
-    else:
-        bg_color = "white"
-        text_color = "black"
-        input_bg = "white"
-        border_color = "#ccc"
-        chart_bg = "white"
-
-    # Inject CSS
-    st.markdown(f"""
-        <style>
-        .css-18e3th9, .css-1d391kg {{
-            background-color: {bg_color};
-            color: {text_color};
-        }}
-        input, .stTextInput>div>div>input, .stDateInput>div>input {{
-            background-color: {input_bg} !important;
-            color: {text_color} !important;
-            border: 1px solid {border_color} !important;
-        }}
-        label, .css-10trblm {{
-            color: {text_color} !important;
-        }}
-        [data-testid="stMetricValue"], [data-testid="stMetricDelta"], [data-testid="stMetricLabel"] {{
-            color: {text_color} !important;
-        }}
-        table {{
-            color: {text_color} !important;
-            background-color: {input_bg} !important;
-        }}
-        .stLineChart > div > div > canvas {{
-            background-color: {chart_bg} !important;
-        }}
-        ::-webkit-scrollbar {{
-            width: 8px;
-        }}
-        ::-webkit-scrollbar-track {{
-            background: {bg_color};
-        }}
-        ::-webkit-scrollbar-thumb {{
-            background-color: {border_color};
-            border-radius: 4px;
-        }}
-        </style>
-    """, unsafe_allow_html=True)
 
     st.title("🧠 Welcome to Quantum AI Portfolio Dashboard")
 
