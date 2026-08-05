@@ -1,4 +1,17 @@
 import streamlit as st
+import importlib.util
+import os
+import sys
+
+# =====================================================================
+# MUST BE FIRST: Global Page Configuration
+# =====================================================================
+st.set_page_config(
+    page_title="SRINIVASTA Combined Dashboard",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
 # Force Streamlit to completely hide the header bar, deployment buttons, and GitHub icons
 st.markdown("""
@@ -16,11 +29,6 @@ st.markdown("""
     }
     </style>
     """, unsafe_allow_html=True)
-
-import streamlit as st
-import importlib.util
-import os
-import sys
 
 # =====================================================================
 # MODULE PATH ROUTING & IMPORTS
@@ -44,7 +52,6 @@ try:
     quantum_app = import_from_path("quantum_app", os.path.join(current_dir, "Quantum-AI-Portfolio", "app.py"))
     stock_app = import_from_path("stock_app", os.path.join(current_dir, "stock_analysis", "stock_analysis_app.py"))
     nifty_app = import_from_path("nifty_app", os.path.join(current_dir, "nifty50-stock-analysis", "app.py"))
-    # Dynamically mounting the math_app as a clean, separated dependency module
     math_app = import_from_path("math_app", os.path.join(current_dir, "pure_math_analytics", "math_app.py"))
 except Exception as e:
     st.error(f"Error importing infrastructure sub-apps: {e}")
@@ -66,7 +73,7 @@ st.markdown(
 )
 
 # Sidebar application choice options
-app_choice = st.sidebar.radio("Select an app:", [
+app_choice = st.sidebar.radio("Navigation Control Panel:", [
     "Stock Analysis",
     "Quantum AI Portfolio",
     "Nifty50 Stock Analysis",
@@ -92,6 +99,8 @@ def run_app(module, entry_function="main"):
 # =====================================================================
 # GLOBAL TRAFFIC ROUTER TRIGGER MATCHES
 # =====================================================================
+st.write("---") # Visual separation between global brand header and dynamic app block
+
 if app_choice == "Stock Analysis":
     run_app(stock_app, entry_function="main")
 elif app_choice == "Quantum AI Portfolio":
@@ -99,5 +108,4 @@ elif app_choice == "Quantum AI Portfolio":
 elif app_choice == "Nifty50 Stock Analysis":
     run_app(nifty_app, entry_function="main")
 elif app_choice == "Pure Math Technical Analytics":
-    # Explicitly routes to the standalone function isolated inside math_app.py
     run_app(math_app, entry_function="run_pure_math_dashboard_ui")
