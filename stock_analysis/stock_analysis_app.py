@@ -22,6 +22,22 @@ def get_currency_symbol(currency_code, symbol=""):
     symbols = {'INR': '₹', 'USD': '$', 'EUR': '€', 'GBP': '£', 'JPY': '¥'}
     return symbols.get(currency_code, '$')
 
+def get_period_label(period):
+    labels = {
+        '1d': '1-Day',
+        '5d': '5-Day',
+        '1mo': '1-Month',
+        '3mo': '3-Month',
+        '6mo': '6-Month',
+        '1y': '1-Year',
+        '2y': '2-Year',
+        '5y': '5-Year',
+        '10y': '10-Year',
+        'ytd': 'Year-to-Date (YTD)',
+        'max': 'All-Time (Max)'
+    }
+    return labels.get(period, period)
+
 def get_live_fx_rate(target_currency):
     """Fetches 100% dynamic USD -> target_currency exchange rate with zero hardcoded fallbacks."""
     if not target_currency or target_currency.upper() == 'USD':
@@ -29,7 +45,6 @@ def get_live_fx_rate(target_currency):
 
     target = target_currency.upper()
 
-    # 1. Primary: Yahoo Finance live FX history (5d handles weekends/holidays)
     try:
         fx_hist = yf.Ticker(f"USD{target}=X").history(period="5d")
         if fx_hist is not None and not fx_hist.empty:
@@ -39,7 +54,6 @@ def get_live_fx_rate(target_currency):
     except Exception:
         pass
 
-    # 2. Secondary: Open Exchange Rate public JSON endpoint (no API key required)
     try:
         resp = requests.get("https://er-api.com", timeout=5)
         if resp.status_code == 200:
@@ -230,7 +244,6 @@ def print_all_holdings(holdings, fast_data=None):
 
     step = 1
 
-    # Major Holders Summary
     if mh is not None and not mh.empty:
         st.markdown(f"**{step}. Major Holders Summary**")
         step += 1
@@ -255,19 +268,16 @@ def print_all_holdings(holdings, fast_data=None):
         except Exception:
             st.dataframe(mh, use_container_width=True)
 
-    # Top Institutional Holders
     if inst is not None and not inst.empty:
         st.markdown(f"**{step}. Top Institutional Holders**")
         step += 1
         st.dataframe(inst, use_container_width=True, hide_index=True)
 
-    # Top Mutual Fund Holders
     if mf is not None and not mf.empty:
         st.markdown(f"**{step}. Top Mutual Fund Holders**")
         step += 1
         st.dataframe(mf, use_container_width=True, hide_index=True)
 
-    # Recent Insider Transactions (Converted dynamically from USD to Local Currency)
     if insider is not None and not insider.empty:
         st.markdown(f"**{step}. Recent Insider Transactions**")
         step += 1
@@ -343,9 +353,9 @@ def get_long_term_macd_trend(macd_series):
         return "📈 Long-Term MACD Trend: **Bullish**", "green"
     else:
         return "⚖️ Long-Term MACD Trend: **Neutral / Uncertain**", "orange"
-# ------------------- Charts -------------------
+# ------------------- Charts with Period-Specific Text Analysis -------------------
 
-def plot_candlestick_chart(hist):
+def plot_candlestick_chart(hist, period_label, currency_symbol):
     fig = go.Figure(data=[go.Candlestick(
         x=hist.index,
         open=hist['Open'],
@@ -353,8 +363,25 @@ def plot_candlestick_chart(hist):
         low=hist['Low'],
         close=hist['Close']
     )])
-    fig.update_layout(title="Candlestick Chart", xaxis_title="Date", yaxis_title="Price", xaxis_rangeslider_visible=False)
+    fig.update_layout(title=f"Candlestick Chart ({period_label})", xaxis_title="Date", yaxis_title="Price", xaxis_rangeslider_visible=False)
     st.plotly_chart(fig, use_container_width=True)
+
+    # Period-specific Price Action Summary
+    start_price = hist['Open'].iloc[0]
+    end_price = hist['Close'].iloc[-1]
+    period_high = hist['High'].max()
+    period_low = hist['Low'].min()
+    pct_change = ((end_price - start_price) / start_price) * 100
+    green_days = int((hist['Close'] >= hist['Open']).sum())
+    red_days = int((hist['Close'] < hist['Open']).sum())
+    direction = "gained" if pct_change >= 0 else "declined"
+
+    st.markdown(f"""
+    **📝 {period_label} Price Action Summary:**
+    - Over the **{period_label}** window, the stock **{direction} by {abs(pct_change):.2f}%** (from **{currency_symbol}{start_price:.2f}** to **{currency_symbol}{end_price:.2f}**).
+    - **Trading Range:** High of **{currency_symbol}{period_high:.2f}** and Low of **{currency_symbol}{period_low:.2f}**.
+    - **Session Breadth:** **{green_days}** bullish (green) sessions vs. **{red_days}** bearish (red) sessions out of {len(hist)} trading days.
+    """)
 
     with st.expander("📘 Learn More about Candlestick Charts"):
         st.markdown("""
@@ -364,16 +391,42 @@ def plot_candlestick_chart(hist):
         They help visualize market sentiment, trends, and reversals.
         """)
 
-def plot_sma_chart(hist):
+def plot_sma_chart(hist, period_label, currency_symbol):
     fig, ax = plt.subplots()
     ax.plot(hist.index, hist['Close'], label='Close', color='blue')
     ax.plot(hist.index, hist['SMA20'], label='SMA 20', color='green')
     ax.plot(hist.index, hist['SMA50'], label='SMA 50', color='red')
+    ax.set_title(f"Price History with SMA ({period_label})")
     ax.legend()
     ax.grid(True)
     fig.autofmt_xdate()
     st.pyplot(fig)
     plt.close(fig)
+
+    # Period-specific Moving Average Summary
+    curr_close = hist['Close'].iloc[-1]
+    sma20 = hist['SMA20'].dropna()
+    sma50 = hist['SMA50'].dropna()
+
+    summary_lines = [f"**📝 {period_label} Moving Average (SMA) Analysis:**"]
+    if not sma20.empty:
+        latest_sma20 = sma20.iloc[-1]
+        pos20 = "above" if curr_close > latest_sma20 else "below"
+        summary_lines.append(f"- Current price (**{currency_symbol}{curr_close:.2f}**) is trading **{pos20}** the 20-period SMA (**{currency_symbol}{latest_sma20:.2f}**), indicating short-term {'support/strength' if pos20 == 'above' else 'resistance/weakness'}.")
+    else:
+        summary_lines.append("- Not enough data points in this period to compute the 20-period SMA.")
+
+    if not sma50.empty:
+        latest_sma50 = sma50.iloc[-1]
+        pos50 = "above" if curr_close > latest_sma50 else "below"
+        summary_lines.append(f"- Current price is **{pos50}** the 50-period SMA (**{currency_symbol}{latest_sma50:.2f}**).")
+        if not sma20.empty:
+            alignment = "Bullish Alignment (SMA 20 > SMA 50)" if sma20.iloc[-1] > latest_sma50 else "Bearish Alignment (SMA 20 < SMA 50)"
+            summary_lines.append(f"- **Trend Structure:** {alignment} at the end of the **{period_label}** window.")
+    else:
+        summary_lines.append("- Select a longer time period (e.g., **3mo** or **6mo**) to view the 50-period SMA trend.")
+
+    st.markdown("\n".join(summary_lines))
 
     with st.expander("📘 Learn More about Simple Moving Averages (SMA)"):
         st.markdown("""
@@ -383,13 +436,28 @@ def plot_sma_chart(hist):
         Crossovers between SMAs can signal potential buy or sell points.
         """)
 
-def plot_volume_chart(hist):
+def plot_volume_chart(hist, period_label):
     fig, ax = plt.subplots()
     ax.bar(hist.index, hist['Volume'], color='gray')
-    ax.set_title("Trading Volume")
+    ax.set_title(f"Trading Volume ({period_label})")
     fig.autofmt_xdate()
     st.pyplot(fig)
     plt.close(fig)
+
+    # Period-specific Volume Summary
+    avg_vol = hist['Volume'].mean()
+    max_vol = hist['Volume'].max()
+    max_vol_date = hist['Volume'].idxmax().strftime('%b %d, %Y')
+    latest_vol = hist['Volume'].iloc[-1]
+    vol_ratio = (latest_vol / avg_vol) if avg_vol > 0 else 1.0
+    activity_desc = "above average (elevated participation)" if vol_ratio > 1.1 else ("below average (quieter trading)" if vol_ratio < 0.9 else "in line with average")
+
+    st.markdown(f"""
+    **📝 {period_label} Volume Activity Summary:**
+    - **Average Daily Volume:** **{int(avg_vol):,}** shares over the **{period_label}** period.
+    - **Latest Session Volume:** **{int(latest_vol):,}** shares ({vol_ratio:.2f}x of period average — **{activity_desc}**).
+    - **Peak Volume Spike:** **{int(max_vol):,}** shares recorded on **{max_vol_date}**.
+    """)
 
     with st.expander("📘 Learn More about Trading Volume"):
         st.markdown("""
@@ -397,16 +465,38 @@ def plot_volume_chart(hist):
         High volume often confirms price movements; low volume may indicate weak interest.
         """)
 
-def plot_rsi_chart(hist):
+def plot_rsi_chart(hist, period_label):
     fig, ax = plt.subplots()
     ax.plot(hist.index, hist['RSI'], color='purple')
     ax.axhline(70, color='red', linestyle='--', label='Overbought')
     ax.axhline(30, color='green', linestyle='--', label='Oversold')
-    ax.set_title("RSI")
+    ax.set_title(f"RSI ({period_label})")
     ax.legend()
     fig.autofmt_xdate()
     st.pyplot(fig)
     plt.close(fig)
+
+    # Period-specific RSI Summary
+    rsi_valid = hist['RSI'].dropna()
+    if not rsi_valid.empty:
+        curr_rsi = rsi_valid.iloc[-1]
+        min_rsi = rsi_valid.min()
+        max_rsi = rsi_valid.max()
+        avg_rsi = rsi_valid.mean()
+        if curr_rsi > 70:
+            zone = "Overbought (> 70) — potential pullback risk"
+        elif curr_rsi < 30:
+            zone = "Oversold (< 30) — potential rebound zone"
+        elif curr_rsi >= 50:
+            zone = "Bullish Momentum Zone (50–70)"
+        else:
+            zone = "Bearish / Weak Momentum Zone (30–50)"
+
+        st.markdown(f"""
+        **📝 {period_label} RSI Momentum Summary:**
+        - **Current RSI (14):** **{curr_rsi:.2f}** — currently in the **{zone}**.
+        - **{period_label} RSI Range:** Low of **{min_rsi:.2f}**, High of **{max_rsi:.2f}**, and Period Average of **{avg_rsi:.2f}**.
+        """)
 
     with st.expander("📘 Learn More about RSI (Relative Strength Index)"):
         st.markdown("""
@@ -416,15 +506,33 @@ def plot_rsi_chart(hist):
         RSI helps identify momentum shifts.
         """)
 
-def plot_macd_chart(hist):
+def plot_macd_chart(hist, period_label):
     fig, ax = plt.subplots()
     ax.plot(hist.index, hist['MACD'], label='MACD', color='black')
     ax.plot(hist.index, hist['Signal'], label='Signal Line', color='orange')
     ax.axhline(0, color='gray', linestyle='--')
+    ax.set_title(f"MACD Indicator ({period_label})")
     ax.legend()
     fig.autofmt_xdate()
     st.pyplot(fig)
     plt.close(fig)
+
+    # Period-specific MACD Summary
+    macd_valid = hist[['MACD', 'Signal']].dropna()
+    if not macd_valid.empty:
+        curr_macd = macd_valid['MACD'].iloc[-1]
+        curr_sig = macd_valid['Signal'].iloc[-1]
+        diff = curr_macd - curr_sig
+        above_zero = (macd_valid['MACD'] > 0).sum()
+        total_pts = len(macd_valid)
+        bullish_pct = (above_zero / total_pts) * 100
+
+        st.markdown(f"""
+        **📝 {period_label} MACD Trend & Momentum Summary:**
+        - **Current Readings:** MACD Line at **{curr_macd:.4f}** vs. Signal Line at **{curr_sig:.4f}** (Histogram spread: **{diff:+.4f}**).
+        - **{period_label} Regime:** The MACD line spent **{bullish_pct:.1f}%** of the **{period_label}** timeframe in positive territory (> 0).
+        - **Immediate Signal:** {'Bullish momentum (MACD above Signal)' if diff > 0 else 'Bearish momentum (MACD below Signal)'}.
+        """)
 
     with st.expander("📘 Learn More about MACD and Signal Line"):
         st.markdown("""
@@ -436,10 +544,13 @@ def plot_macd_chart(hist):
         - MACD crossing below Signal = Bearish.
         """)
 
-def explain_macd_difference(macd_series, signal_series):
+def explain_macd_difference(macd_series, signal_series, period_label):
     diff = macd_series.iloc[-1] - signal_series.iloc[-1]
-    st.subheader("📊 MACD - Signal Line Difference")
-    st.write(f"Current difference between MACD and Signal Line: **{diff:.4f}**")
+    prev_diff = macd_series.iloc[-2] - signal_series.iloc[-2] if len(macd_series) >= 2 else diff
+    momentum_shift = "strengthening" if abs(diff) > abs(prev_diff) else "narrowing"
+
+    st.subheader(f"📊 MACD - Signal Line Difference ({period_label})")
+    st.write(f"Current difference between MACD and Signal Line: **{diff:.4f}** (spread is **{momentum_shift}** compared to the prior session's **{prev_diff:.4f}**).")
 
     with st.expander("📘 Learn More about MACD Difference"):
         st.markdown("""
@@ -470,6 +581,7 @@ def main():
             st.error(error)
             return
 
+        period_label = get_period_label(period)
         long_name = info.get('longName') or info.get('shortName') or symbol
         currency = info.get('currency') or fast_data.get('currency')
         currency_symbol = get_currency_symbol(currency, symbol)
@@ -558,22 +670,22 @@ def main():
 
         print_all_holdings(holdings, fast_data)
 
-        st.subheader("🕯️ Candlestick Chart")
-        plot_candlestick_chart(hist)
+        st.subheader(f"🕯️ Candlestick Chart ({period_label})")
+        plot_candlestick_chart(hist, period_label, currency_symbol)
 
-        st.subheader("📈 Price History with SMA")
-        plot_sma_chart(hist)
+        st.subheader(f"📈 Price History with SMA ({period_label})")
+        plot_sma_chart(hist, period_label, currency_symbol)
 
-        st.subheader("📊 Volume Chart")
-        plot_volume_chart(hist)
+        st.subheader(f"📊 Volume Chart ({period_label})")
+        plot_volume_chart(hist, period_label)
 
-        st.subheader("📉 RSI Indicator")
-        plot_rsi_chart(hist)
+        st.subheader(f"📉 RSI Indicator ({period_label})")
+        plot_rsi_chart(hist, period_label)
 
-        st.subheader("📈 MACD Indicator")
-        plot_macd_chart(hist)
+        st.subheader(f"📈 MACD Indicator ({period_label})")
+        plot_macd_chart(hist, period_label)
 
-        explain_macd_difference(hist['MACD'], hist['Signal'])
+        explain_macd_difference(hist['MACD'], hist['Signal'], period_label)
 
         csv = hist.to_csv()
         st.download_button("📥 Download Historical Data", data=csv, file_name=f"{symbol}_{period}_data.csv", mime='text/csv')
