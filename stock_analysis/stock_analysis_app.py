@@ -5,6 +5,8 @@ import matplotlib.pyplot as plt
 import plotly.graph_objects as go
 import ta
 import pytz
+import re
+import requests
 from datetime import datetime, time
 
 try:
@@ -19,6 +21,35 @@ def get_currency_symbol(currency_code, symbol=""):
         currency_code = 'INR' if symbol.upper().endswith(('.NS', '.BO')) else 'USD'
     symbols = {'INR': '₹', 'USD': '$', 'EUR': '€', 'GBP': '£', 'JPY': '¥'}
     return symbols.get(currency_code, '$')
+
+def get_live_fx_rate(target_currency):
+    """Fetches 100% dynamic USD -> target_currency exchange rate with zero hardcoded fallbacks."""
+    if not target_currency or target_currency.upper() == 'USD':
+        return 1.0
+
+    target = target_currency.upper()
+
+    # 1. Primary: Yahoo Finance live FX history (5d handles weekends/holidays)
+    try:
+        fx_hist = yf.Ticker(f"USD{target}=X").history(period="5d")
+        if fx_hist is not None and not fx_hist.empty:
+            rate = float(fx_hist['Close'].dropna().iloc[-1])
+            if rate > 0:
+                return rate
+    except Exception:
+        pass
+
+    # 2. Secondary: Open Exchange Rate public JSON endpoint (no API key required)
+    try:
+        resp = requests.get("https://er-api.com", timeout=5)
+        if resp.status_code == 200:
+            rate = resp.json().get("rates", {}).get(target)
+            if rate and float(rate) > 0:
+                return float(rate)
+    except Exception:
+        pass
+
+    return None
 
 def format_close_time(last_date, symbol):
     try:
@@ -68,7 +99,7 @@ def extract_fundamentals_fallback(stock, current_price, market_cap, shares_outst
                 cutoff = cutoff.tz_localize(None)
             ttm_divs = divs[divs.index >= cutoff].sum()
             if ttm_divs > 0:
-                derived['dividendYield'] = float(ttm_divs / current_price)
+                derived['dividendYield'] = float((ttm_divs / current_price) * 100)
     except Exception:
         pass
 
@@ -156,6 +187,10 @@ def fetch_cached_stock_bundle(symbol, period):
     except Exception:
         pass
 
+    stock_currency = info.get('currency') or fast_data.get('currency') or ('INR' if symbol.upper().endswith(('.NS', '.BO')) else 'USD')
+    fast_data['currency'] = stock_currency
+    fast_data['fx_rate'] = get_live_fx_rate(stock_currency)
+
     current_price = info.get('currentPrice') or fast_data.get('lastPrice') or hist['Close'].iloc[-1]
     market_cap = info.get('marketCap') or fast_data.get('marketCap')
     if not info.get('trailingPE') or not info.get('trailingEps') or not info.get('dividendYield'):
@@ -181,7 +216,7 @@ def fetch_cached_stock_bundle(symbol, period):
 
     return hist, info, fast_data, holdings, None
 
-def print_all_holdings(holdings):
+def print_all_holdings(holdings, fast_data=None):
     st.subheader("🏛️ Stock Ownership & Holdings Breakdown")
     mh = holdings.get('major')
     inst = holdings.get('institutional')
@@ -232,14 +267,39 @@ def print_all_holdings(holdings):
         step += 1
         st.dataframe(mf, use_container_width=True, hide_index=True)
 
-    # Recent Insider Transactions
+    # Recent Insider Transactions (Converted dynamically from USD to Local Currency)
     if insider is not None and not insider.empty:
         st.markdown(f"**{step}. Recent Insider Transactions**")
         step += 1
-        # Drop empty URL column if all values are blank
-        clean_insider = insider.head(15).dropna(axis=1, how='all')
+        clean_insider = insider.head(15).copy().dropna(axis=1, how='all')
         if 'URL' in clean_insider.columns and clean_insider['URL'].astype(str).str.strip().eq('').all():
             clean_insider = clean_insider.drop(columns=['URL'])
+
+        fx_rate = (fast_data or {}).get('fx_rate')
+        curr_code = (fast_data or {}).get('currency', 'USD')
+        curr_sym = get_currency_symbol(curr_code)
+
+        if curr_code != 'USD' and fx_rate is not None and fx_rate > 0:
+            st.caption(f"💱 Converted dynamically from USD at live rate: **1 USD = {curr_sym}{fx_rate:.2f}**")
+            if 'Value' in clean_insider.columns:
+                clean_insider[f'Value ({curr_sym})'] = clean_insider['Value'].apply(
+                    lambda v: f"{curr_sym}{v * fx_rate:,.2f}" if pd.notnull(v) and isinstance(v, (int, float)) else "N/A"
+                )
+                clean_insider = clean_insider.drop(columns=['Value'])
+
+            if 'Text' in clean_insider.columns:
+                def _convert_price_text(txt):
+                    if not isinstance(txt, str):
+                        return txt
+                    return re.sub(
+                        r'(at price\s+)(\d+(?:\.\d+)?)',
+                        lambda m: f"{m.group(1)}{curr_sym}{float(m.group(2)) * fx_rate:,.2f}",
+                        txt
+                    )
+                clean_insider['Text'] = clean_insider['Text'].apply(_convert_price_text)
+        elif curr_code != 'USD':
+            st.caption("ℹ️ Note: Yahoo Finance reports per-share prices and values in this table in USD.")
+
         st.dataframe(clean_insider, use_container_width=True, hide_index=True)
 
     with st.expander("📘 Learn More about Stock Holdings"):
@@ -437,12 +497,14 @@ def main():
             calculated_roe = roe_yahoo * 100
 
         roe_display = f"{calculated_roe:.2f}%" if calculated_roe != 0 else "N/A"
+
         dividend_yield = info.get('dividendYield')
         if isinstance(dividend_yield, (int, float)) and dividend_yield > 0:
             dy_val = dividend_yield if dividend_yield > 0.25 else dividend_yield * 100
             dividend_yield_pct = f"{dy_val:.2f}%"
         else:
             dividend_yield_pct = "N/A"
+
         op_margin = info.get('operatingMargins')
         op_margin_str = f"{op_margin * 100:.2f}%" if op_margin is not None else "N/A"
 
@@ -494,7 +556,7 @@ def main():
             - Neutral = Mixed signals.
             """)
 
-        print_all_holdings(holdings)
+        print_all_holdings(holdings, fast_data)
 
         st.subheader("🕯️ Candlestick Chart")
         plot_candlestick_chart(hist)
