@@ -3,7 +3,7 @@ plotly
 ta
 matplotlib
 seaborn
-yfinance
+yfinance>=0.2.50
 pandas
 numpy
 scipy
