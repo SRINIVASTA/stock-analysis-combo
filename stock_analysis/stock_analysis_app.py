@@ -357,10 +357,23 @@ def print_share_liquidity(hist, info, fast_data, holdings, period_label):
     latest_vol = float(hist['Volume'].iloc[-1])
     avg_vol = float(hist['Volume'].mean())
     total_period_vol = float(hist['Volume'].sum())
+    zero_vol_days = int((hist['Volume'] == 0).sum())
 
     float_turnover_today = (latest_vol / float_shares) * 100
     float_turnover_avg = (avg_vol / float_shares) * 100
     days_to_turn_float = (float_shares / avg_vol) if avg_vol > 0 else None
+
+    # Retail Order Liquidity Rating
+    if avg_vol >= 500_000 and float_shares >= 5_000_000 and zero_vol_days == 0:
+        rating_badge = "🟢 **High Liquidity (Instant Execution)** — Deep public order book; retail orders buy/sell immediately during market hours with tight spreads."
+    elif avg_vol >= 50_000 and zero_vol_days <= 1:
+        rating_badge = "🟡 **Moderate Liquidity (Good Execution)** — Adequate daily volume for retail orders, though large market orders may see slight slippage."
+    else:
+        rating_badge = "🔴 **Low / Thin Liquidity Warning** — Low daily volume or locked circuit sessions; use **Limit Orders** and expect slower fills."
+
+    st.success(f"**Retail Execution Rating:** {rating_badge}") if avg_vol >= 500_000 else (
+        st.warning(f"**Retail Execution Rating:** {rating_badge}") if avg_vol >= 50_000 else st.error(f"**Retail Execution Rating:** {rating_badge}")
+    )
 
     def _fmt_shares(num):
         if num >= 1e7:
@@ -390,7 +403,7 @@ def print_share_liquidity(hist, info, fast_data, holdings, period_label):
         st.markdown("""
         - **Free-Float Shares:** Total shares minus locked-in promoter/insider holdings. This is the actual supply of shares circulating outside in the public market.
         - **Daily Liquid Share Rotation (%):** Shows what fraction of the tradable float changes hands each day. Higher rotation = deeper share liquidity and tighter bid-ask spreads.
-        - **Low Float Stocks:** When promoters hold 70%–75%+, the outside free-float is tight, meaning sudden demand causes sharper price moves.
+        - **Retail Execution Rating:** Flags whether a stock has deep large-cap liquidity (`>= 5L` daily volume) or thin micro-cap liquidity (`< 50K` daily volume) where circuit limits or wide spreads can delay exits.
         """)
 
 def generate_signal(rsi, macd, signal_line):
