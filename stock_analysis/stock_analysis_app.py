@@ -6,6 +6,7 @@ import plotly.graph_objects as go
 import ta
 import pytz
 import re
+import time as pytime
 import requests
 from datetime import datetime
 from stock_analysis.pdf_report import generate_stock_pdf_bytes
@@ -162,10 +163,11 @@ def fetch_cached_stock_bundle(symbol, period):
     hist['Signal'] = macd.macd_signal()
     try:
         raw_meta = stock.history_metadata or {}
+        rmt = raw_meta.get('regularMarketTime')
         clean_meta = {
             'currency': raw_meta.get('currency'),
             'exchangeTimezoneName': raw_meta.get('exchangeTimezoneName'),
-            'regularMarketTime': raw_meta.get('regularMarketTime'),
+            'regularMarketTime': rmt if isinstance(rmt, (int, float, type(None))) else str(rmt),
         }
     except Exception:
         clean_meta = {}
@@ -199,11 +201,18 @@ def fetch_cached_stock_bundle(symbol, period):
                 info[k] = v
     holdings = {}
     for key, attr in [('major', 'major_holders'), ('institutional', 'institutional_holders'), ('mutualfund', 'mutualfund_holders'), ('insider', 'insider_transactions')]:
-        try:
-            df = getattr(stock, attr)
-            holdings[key] = df.copy() if (df is not None and not df.empty) else None
-        except Exception:
-            holdings[key] = None
+        df = None
+        for attempt in range(2):
+            try:
+                res = getattr(stock, attr)
+                if res is not None and not res.empty:
+                    df = res.copy()
+                    break
+            except Exception:
+                pass
+            if attempt == 0:
+                pytime.sleep(0.5)
+        holdings[key] = df
     return hist, info, fast_data, holdings, None
 
 def generate_signal(rsi, macd, signal_line):
@@ -230,7 +239,7 @@ def print_all_holdings(holdings, fast_data=None):
     st.subheader("🏛️ Stock Ownership & Holdings Breakdown")
     mh, inst, mf, insider = holdings.get('major'), holdings.get('institutional'), holdings.get('mutualfund'), holdings.get('insider')
     if not any(df is not None and not df.empty for df in [mh, inst, mf, insider]):
-        st.info("No major, institutional, mutual fund, or insider holdings data available for this ticker.")
+        st.info("ℹ️ Ownership & insider holdings data is temporarily rate-limited by Yahoo Finance on this request. Click **🔄 Refresh Current Price** at the bottom to reload.")
         return
     step = 1
     if mh is not None and not mh.empty:
@@ -290,7 +299,6 @@ def print_share_liquidity(hist, info, fast_data, holdings, period_label):
     if not total_shares or total_shares <= 0:
         st.info("Share count data unavailable for this ticker to compute free-float liquidity.")
         return
-
     insiders_pct, inst_pct, mh = None, None, holdings.get('major')
     if mh is not None and not mh.empty:
         try:
@@ -298,24 +306,20 @@ def print_share_liquidity(hist, info, fast_data, holdings, period_label):
             insiders_pct, inst_pct = data.get('insidersPercentHeld'), data.get('institutionsPercentHeld')
         except Exception:
             pass
-
     raw_float = info.get('floatShares')
     has_float_data = (raw_float is not None) or (insiders_pct is not None)
     float_shares = raw_float or (total_shares * (1.0 - insiders_pct) if insiders_pct is not None else total_shares)
     insider_shares = max(total_shares - float_shares, 0)
     inst_shares = (total_shares * inst_pct) if inst_pct is not None else None
     retail_open_shares = max(float_shares - inst_shares, 0) if inst_shares is not None else None
-
     latest_vol, avg_vol, total_period_vol = float(hist['Volume'].iloc[-1]), float(hist['Volume'].mean()), float(hist['Volume'].sum())
     zero_vol_days = int((hist['Volume'] == 0).sum())
-
     if avg_vol >= 500_000 and float_shares >= 5_000_000 and zero_vol_days == 0:
         st.success("**Retail Execution Rating:** 🟢 **High Liquidity (Instant Execution)** — Deep public order book; retail orders buy/sell immediately during market hours with tight spreads.")
     elif avg_vol >= 50_000 and zero_vol_days <= 1:
         st.warning("**Retail Execution Rating:** 🟡 **Moderate Liquidity (Good Execution)** — Adequate daily volume for retail orders, though large market orders may see slight slippage.")
     else:
         st.error("**Retail Execution Rating:** 🔴 **Low / Thin Liquidity Warning** — Low daily volume or locked circuit sessions; use **Limit Orders** and expect slower fills.")
-
     is_inr = ((fast_data or {}).get('currency') or '').upper() == 'INR'
     def _fmt_shares(num):
         if is_inr:
@@ -325,7 +329,6 @@ def print_share_liquidity(hist, info, fast_data, holdings, period_label):
             if num >= 1e9: return f"{num / 1e9:,.2f} B ({num:,.0f})"
             if num >= 1e6: return f"{num / 1e6:,.2f} M ({num:,.0f})"
         return f"{num:,.0f}"
-
     if has_float_data:
         lines = [
             f"- **Total Issued Shares:** **{_fmt_shares(total_shares)}**",
@@ -338,33 +341,76 @@ def print_share_liquidity(hist, info, fast_data, holdings, period_label):
             f"- **Locked-in Promoter / Insider Shares:** *Temporarily unavailable from Yahoo Finance*",
             f"- **Outside Free-Float Shares (Tradable Pool):** *Showing total issued pool (**{_fmt_shares(total_shares)}**) while insider split is rate-limited*",
         ]
-
     if retail_open_shares is not None:
         lines.append(f"- **Non-Institutional Public / Retail Float:** **{_fmt_shares(retail_open_shares)}** (excluding institutional holdings)")
-
     lines.append(f"- **Daily Liquid Share Rotation:** **{int(latest_vol):,}** shares traded today (**{(latest_vol / float_shares) * 100:.3f}%** of outside free-float shares; {period_label} daily avg: **{(avg_vol / float_shares) * 100:.3f}%**).")
     lines.append(f"- **Cumulative {period_label} Shares Traded:** **{int(total_period_vol):,}** shares (**{(total_period_vol / float_shares) * 100:.2f}%** of total outside float rotated over {period_label}).")
-
     if avg_vol > 0:
         lines.append(f"- **Full Float Turnover Time:** At current average volume, it takes **~{float_shares / avg_vol:,.0f} trading days** for the entire outside free-float to rotate once.")
-
     st.markdown("\n".join(lines))
+def compute_support_resistance(hist):
+    last = hist.iloc[-1]
+    prev = hist.iloc[-2] if len(hist) >= 2 else last
+    pivot = (prev['High'] + prev['Low'] + prev['Close']) / 3.0
+    r1 = (2 * pivot) - prev['Low']
+    s1 = (2 * pivot) - prev['High']
+    r2 = pivot + (prev['High'] - prev['Low'])
+    s2 = pivot - (prev['High'] - prev['Low'])
+    return {
+        'Swing Resistance (Period High)': float(hist['High'].max()),
+        'Resistance 2 (R2)': float(r2),
+        'Resistance 1 (R1)': float(r1),
+        'Pivot Point (P)': float(pivot),
+        'Support 1 (S1)': float(s1),
+        'Support 2 (S2)': float(s2),
+        'Swing Support (Period Low)': float(hist['Low'].min()),
+    }
+
+def plot_support_resistance_section(hist, period_label, currency_symbol):
+    levels = compute_support_resistance(hist)
+    curr_price = float(hist['Close'].iloc[-1])
+    plain_sym = currency_symbol.replace(r'\$', '$')
+    st.subheader(f"🎯 Key Support & Resistance Levels ({period_label})")
+    rows = []
+    for label, val in levels.items():
+        diff_pct = ((val - curr_price) / curr_price) * 100
+        zone = "Resistance (Above Price)" if val > curr_price else ("Support (Below Price)" if val < curr_price else "At Current Price")
+        rows.append({"Level": label, "Price": f"{plain_sym}{val:,.2f}", "Distance from Current": f"{diff_pct:+.2f}%", "Zone": zone})
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
 def plot_candlestick_chart(hist, period_label, currency_symbol):
-    fig = go.Figure(data=[go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close'])])
-    fig.update_layout(title=f"Candlestick Chart ({period_label})", xaxis_title="Date", yaxis_title="Price", xaxis_rangeslider_visible=False)
+    levels = compute_support_resistance(hist)
+    fig = go.Figure(data=[go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close'], name='Price')])
+    sr_lines = [
+        (levels['Swing Resistance (Period High)'], 'red', 'dash', f"Resistance ({levels['Swing Resistance (Period High)']:.2f})"),
+        (levels['Resistance 1 (R1)'], 'orange', 'dot', f"R1 ({levels['Resistance 1 (R1)']:.2f})"),
+        (levels['Support 1 (S1)'], 'limegreen', 'dot', f"S1 ({levels['Support 1 (S1)']:.2f})"),
+        (levels['Swing Support (Period Low)'], 'green', 'dash', f"Support ({levels['Swing Support (Period Low)']:.2f})"),
+    ]
+    for y_val, col, dash_style, lbl in sr_lines:
+        fig.add_hline(y=y_val, line_dash=dash_style, line_color=col, annotation_text=lbl, annotation_position="top left")
+    fig.update_layout(title=f"Candlestick Chart with Support & Resistance ({period_label})", xaxis_title="Date", yaxis_title="Price", xaxis_rangeslider_visible=False)
     st.plotly_chart(fig, use_container_width=True)
     start_price, end_price = hist['Open'].iloc[0], hist['Close'].iloc[-1]
     pct_change = ((end_price - start_price) / start_price) * 100
     green_days, red_days = int((hist['Close'] >= hist['Open']).sum()), int((hist['Close'] < hist['Open']).sum())
-    st.markdown(f"**📝 {period_label} Price Action Summary:**\n- Over the **{period_label}** window, the stock **{'gained' if pct_change >= 0 else 'declined'} by {abs(pct_change):.2f}%** (from **{currency_symbol}{start_price:.2f}** to **{currency_symbol}{end_price:.2f}**).\n- **Trading Range:** High of **{currency_symbol}{hist['High'].max():.2f}** and Low of **{currency_symbol}{hist['Low'].min():.2f}**.\n- **Session Breadth:** **{green_days}** bullish (green) sessions vs. **{red_days}** bearish (red) sessions out of {len(hist)} trading days.")
+    st.markdown(
+        f"**📝 {period_label} Price Action & Support/Resistance Summary:**\n"
+        f"- Over the **{period_label}** window, the stock **{'gained' if pct_change >= 0 else 'declined'} by {abs(pct_change):.2f}%** (from **{currency_symbol}{start_price:.2f}** to **{currency_symbol}{end_price:.2f}**).\n"
+        f"- **Key Resistance Overhead:** Immediate **R1** at **{currency_symbol}{levels['Resistance 1 (R1)']:.2f}** and Period High at **{currency_symbol}{levels['Swing Resistance (Period High)']:.2f}**.\n"
+        f"- **Key Support Below:** Immediate **S1** at **{currency_symbol}{levels['Support 1 (S1)']:.2f}** and Period Low at **{currency_symbol}{levels['Swing Support (Period Low)']:.2f}**.\n"
+        f"- **Session Breadth:** **{green_days}** bullish (green) sessions vs. **{red_days}** bearish (red) sessions out of {len(hist)} trading days."
+    )
 
 def plot_sma_chart(hist, period_label, currency_symbol):
     fig, ax = plt.subplots()
     ax.plot(hist.index, hist['Close'], label='Close', color='blue')
     ax.plot(hist.index, hist['SMA20'], label='SMA 20', color='green')
     ax.plot(hist.index, hist['SMA50'], label='SMA 50', color='red')
-    ax.set_title(f"Price History with SMA ({period_label})")
-    ax.legend(); ax.grid(True); fig.autofmt_xdate(); st.pyplot(fig); plt.close(fig)
+    ax.axhline(hist['High'].max(), color='darkred', linestyle='--', linewidth=1, label=f"Resistance ({hist['High'].max():.2f})")
+    ax.axhline(hist['Low'].min(), color='darkgreen', linestyle='--', linewidth=1, label=f"Support ({hist['Low'].min():.2f})")
+    ax.set_title(f"Price History with SMA & Support/Resistance ({period_label})")
+    ax.legend(fontsize=8); ax.grid(True); fig.autofmt_xdate(); st.pyplot(fig); plt.close(fig)
     curr_close, sma20, sma50 = hist['Close'].iloc[-1], hist['SMA20'].dropna(), hist['SMA50'].dropna()
     lines = [f"**📝 {period_label} Moving Average (SMA) Analysis:**"]
     if not sma20.empty:
@@ -424,6 +470,10 @@ def explain_macd_difference(macd_series, signal_series, period_label, currency_s
     prev_diff = macd_series.iloc[-2] - signal_series.iloc[-2] if len(macd_series) >= 2 else diff
     st.subheader(f"📊 MACD - Signal Line Difference ({period_label})")
     st.write(f"Current difference between MACD and Signal Line at **{currency_symbol}{curr_price:.2f}**: **{diff:.4f}** (spread is **{'strengthening' if abs(diff) > abs(prev_diff) else 'narrowing'}** compared to the prior session's **{prev_diff:.4f}**).")
+---
+
+### Block 8 of 8: Main App Execution & Entry Point
+```python
 def main():
     st.sidebar.title("📋 Stock Controls")
     symbol = st.sidebar.text_input("Stock Symbol (e.g., AAPL, RELIANCE.NS):", value="RELIANCE.NS").strip().upper()
@@ -481,6 +531,7 @@ def main():
         print_share_liquidity(hist, info, fast_data, holdings, period_label)
         st.subheader(f"🕯️ Candlestick Chart ({period_label})")
         plot_candlestick_chart(hist, period_label, currency_symbol)
+        plot_support_resistance_section(hist, period_label, currency_symbol)
         st.subheader(f"📈 Price History with SMA ({period_label})")
         plot_sma_chart(hist, period_label, currency_symbol)
         st.subheader(f"📊 Volume Chart ({period_label})")
@@ -490,15 +541,9 @@ def main():
         st.subheader(f"📈 MACD Indicator ({period_label})")
         plot_macd_chart(hist, period_label, currency_symbol)
         explain_macd_difference(hist['MACD'], hist['Signal'], period_label, currency_symbol, current_price)
-
         col1, col2 = st.columns(2)
         with col1:
-            st.download_button(
-                "📥 Download Historical Data",
-                data=hist.to_csv(),
-                file_name=f"{symbol}_{period}_data.csv",
-                mime='text/csv'
-            )
+            st.download_button("📥 Download Historical Data", data=hist.to_csv(), file_name=f"{symbol}_{period}_data.csv", mime='text/csv')
         with col2:
             pdf_bytes = generate_stock_pdf_bytes(
                 symbol, long_name, period, period_label, formatted_time,
@@ -508,13 +553,7 @@ def main():
                 generate_signal(hist['RSI'], hist['MACD'], hist['Signal']),
                 trend_text, hist, info=info, fast_data=fast_data, holdings=holdings
             )
-            st.download_button(
-                "📄 Download PDF Research Report",
-                data=pdf_bytes,
-                file_name=f"{symbol}_{period}_report.pdf",
-                mime="application/pdf"
-            )
-
+            st.download_button("📄 Download PDF Research Report", data=pdf_bytes, file_name=f"{symbol}_{period}_report.pdf", mime="application/pdf")
         if st.button("🔄 Refresh Current Price"):
             st.cache_data.clear()
             st.rerun()
