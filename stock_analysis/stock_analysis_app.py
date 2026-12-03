@@ -41,6 +41,82 @@ def format_close_time(last_date, symbol):
     except Exception as e:
         return f"At close: (time formatting unavailable: {e})"
 
+def _get_row_val(df, candidates, col_idx=0, sum_cols=None):
+    if df is None or df.empty:
+        return None
+    for name in candidates:
+        if name in df.index:
+            series = df.loc[name].dropna()
+            if series.empty:
+                continue
+            if sum_cols and len(series) >= sum_cols:
+                return float(series.iloc[:sum_cols].sum())
+            if len(series) > col_idx:
+                return float(series.iloc[col_idx])
+    return None
+
+def extract_fundamentals_fallback(stock, current_price, market_cap, shares_outstanding):
+    """Computes fundamental metrics from financial statements when stock.info is blocked."""
+    derived = {}
+    try:
+        q_inc = stock.quarterly_income_stmt
+        a_inc = stock.income_stmt
+        q_bal = stock.quarterly_balance_sheet
+        a_bal = stock.balance_sheet
+
+        # Trailing 12M Net Income & Operating Income (sum last 4 quarters, else latest annual)
+        net_income = _get_row_val(q_inc, ['Net Income', 'Net Income Common Stockholders'], sum_cols=4)
+        if net_income is None:
+            net_income = _get_row_val(a_inc, ['Net Income', 'Net Income Common Stockholders'], col_idx=0)
+
+        op_income = _get_row_val(q_inc, ['Operating Income', 'EBIT'], sum_cols=4)
+        if op_income is None:
+            op_income = _get_row_val(a_inc, ['Operating Income', 'EBIT'], col_idx=0)
+
+        revenue = _get_row_val(q_inc, ['Total Revenue', 'Operating Revenue'], sum_cols=4)
+        if revenue is None:
+            revenue = _get_row_val(a_inc, ['Total Revenue', 'Operating Revenue'], col_idx=0)
+
+        # Latest Balance Sheet items
+        bal = q_bal if (q_bal is not None and not q_bal.empty) else a_bal
+        equity = _get_row_val(bal, ['Stockholders Equity', 'Total Equity Gross Minority Interest', 'Common Stock Equity'])
+        total_debt = _get_row_val(bal, ['Total Debt', 'Long Term Debt And Capital Lease Obligation', 'Long Term Debt'])
+        shares = shares_outstanding or _get_row_val(bal, ['Ordinary Shares Number', 'Share Issued'])
+        if not shares and market_cap and current_price:
+            shares = market_cap / current_price
+
+        # EPS (TTM) & P/E Ratio
+        eps = _get_row_val(q_inc, ['Diluted EPS', 'Basic EPS'], sum_cols=4)
+        if eps is None:
+            eps = _get_row_val(a_inc, ['Diluted EPS', 'Basic EPS'], col_idx=0)
+        if eps is None and net_income is not None and shares:
+            eps = net_income / shares
+
+        if eps is not None:
+            derived['trailingEps'] = round(eps, 2)
+            if eps > 0 and current_price:
+                derived['trailingPE'] = round(current_price / eps, 2)
+
+        # Book Value per Share
+        if equity is not None and shares:
+            derived['bookValue'] = round(equity / shares, 2)
+
+        # ROE
+        if net_income is not None and equity and equity != 0:
+            derived['returnOnEquity'] = net_income / equity
+
+        # Debt to Equity (percentage format matching Yahoo Finance convention)
+        if total_debt is not None and equity and equity != 0:
+            derived['debtToEquity'] = round((total_debt / equity) * 100, 2)
+
+        # Operating Margin
+        if op_income is not None and revenue and revenue != 0:
+            derived['operatingMargins'] = op_income / revenue
+
+    except Exception:
+        pass
+    return derived
+
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_cached_stock_bundle(symbol, period):
     stock = yf.Ticker(symbol)
@@ -69,9 +145,19 @@ def fetch_cached_stock_bundle(symbol, period):
             'marketCap': getattr(fi, 'market_cap', None),
             'lastPrice': getattr(fi, 'last_price', None),
             'lastVolume': getattr(fi, 'last_volume', None),
+            'shares': getattr(fi, 'shares', None),
         }
     except Exception:
         pass
+
+    # If stock.info is missing core fundamental ratios, compute from financial statements
+    if not info.get('trailingPE') or not info.get('trailingEps'):
+        current_price = info.get('currentPrice') or fast_data.get('lastPrice') or hist['Close'].iloc[-1]
+        market_cap = info.get('marketCap') or fast_data.get('marketCap')
+        derived = extract_fundamentals_fallback(stock, current_price, market_cap, fast_data.get('shares'))
+        for k, v in derived.items():
+            if info.get(k) is None:
+                info[k] = v
 
     try:
         mh = stock.major_holders
@@ -257,15 +343,15 @@ def main():
     symbol = st.sidebar.text_input("Stock Symbol (e.g., AAPL, RELIANCE.NS):", value="RELIANCE.NS").strip().upper()
     period = st.sidebar.selectbox("Time Period", ['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y', '10y', 'ytd', 'max'], index=3)
 
-    if "data_loaded" not in st.session_state:
-        st.session_state.data_loaded = False
+    if "stock_analysis_loaded" not in st.session_state:
+        st.session_state.stock_analysis_loaded = False
 
     if st.sidebar.button("📥 Fetch Stock Data"):
-        st.session_state.data_loaded = True
+        st.session_state.stock_analysis_loaded = True
 
     st.title("📊 Welcome to Stock Analysis Tool")
 
-    if st.session_state.data_loaded and symbol:
+    if st.session_state.stock_analysis_loaded and symbol:
         hist, info, fast_data, mh, error = fetch_cached_stock_bundle(symbol, period)
         if error:
             st.error(error)
@@ -281,6 +367,12 @@ def main():
 
         volume = info.get('volume') or fast_data.get('lastVolume') or int(hist['Volume'].iloc[-1])
         volume_str = f"{volume:,}" if volume else "N/A"
+
+        pe_val = info.get('trailingPE')
+        pe_str = f"{pe_val:.2f}" if isinstance(pe_val, (int, float)) else "N/A"
+
+        dte_val = info.get('debtToEquity')
+        dte_str = f"{dte_val:.2f}%" if isinstance(dte_val, (int, float)) else "N/A"
 
         book_value = info.get("bookValue")
         eps = info.get('trailingEps')
@@ -304,13 +396,13 @@ def main():
         - **Current Price:** {currency_symbol}{current_price:.2f}
         - **{formatted_time}**
         - **Market Cap:** {market_cap_str}
-        - **P/E Ratio:** {info.get('trailingPE', 'N/A')}
+        - **P/E Ratio:** {pe_str}
         - **Dividend Yield:** {dividend_yield_pct}
         - **Volume:** {volume_str}
-        - **Book Value:** {f"{currency_symbol}{book_value}" if book_value is not None else 'N/A'}
-        - **EPS (TTM):** {eps if eps is not None else 'N/A'}
+        - **Book Value:** {f"{currency_symbol}{book_value:.2f}" if isinstance(book_value, (int, float)) else 'N/A'}
+        - **EPS (TTM):** {f"{eps:.2f}" if isinstance(eps, (int, float)) else 'N/A'}
         - **ROE:** {roe_display}
-        - **Debt to Equity:** {info.get('debtToEquity', 'N/A')}
+        - **Debt to Equity:** {dte_str}
         - **Operating Margin:** {op_margin_str}
         """)
 
