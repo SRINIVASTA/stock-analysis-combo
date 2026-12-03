@@ -407,6 +407,12 @@ def explain_macd_difference(macd_series, signal_series, period_label, currency_s
 def main():
     st.sidebar.title("📋 Stock Controls")
     symbol = st.sidebar.text_input("Stock Symbol (e.g., AAPL, RELIANCE.NS):", value="RELIANCE.NS").strip().upper()
+    if ":" in symbol:
+        gf_map = {":VIE": ".VI", ":BRN": ".BR", ":NSE": ".NS", ":BOM": ".BO", ":LON": ".L", ":FRA": ".F", ":TYO": ".T", ":HKG": ".HK"}
+        for k, v in gf_map.items():
+            if symbol.endswith(k):
+                symbol = symbol.replace(k, v)
+                break
     period = st.sidebar.selectbox("Time Period", ['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y', '10y', 'ytd', 'max'], index=3)
     if "stock_analysis_loaded" not in st.session_state:
         st.session_state.stock_analysis_loaded = False
