@@ -428,7 +428,11 @@ def main():
 
         roe_display = f"{calculated_roe:.2f}%" if calculated_roe != 0 else "N/A"
         dividend_yield = info.get('dividendYield')
-        dividend_yield_pct = f"{dividend_yield * 100:.2f}%" if dividend_yield else "N/A"
+        if isinstance(dividend_yield, (int, float)) and dividend_yield > 0:
+            dy_val = dividend_yield if dividend_yield > 0.25 else dividend_yield * 100
+            dividend_yield_pct = f"{dy_val:.2f}%"
+        else:
+            dividend_yield_pct = "N/A"
         op_margin = info.get('operatingMargins')
         op_margin_str = f"{op_margin * 100:.2f}%" if op_margin is not None else "N/A"
 
