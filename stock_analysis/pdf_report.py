@@ -2,15 +2,17 @@ import re
 from io import BytesIO
 import matplotlib.pyplot as plt
 from reportlab.lib.pagesizes import letter
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage, PageBreak
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib import colors
 
 
 def _clean_text(text):
-    """Strips markdown bold/italic markers and unsupported emojis for clean PDF rendering."""
-    text = re.sub(r'\*\*|\*', '', str(text))
-    return text.encode('latin-1', 'ignore').decode('latin-1').strip()
+    """Replaces non-Latin1 currency glyphs (like ₹) with readable ASCII equivalents and strips markdown."""
+    s = str(text)
+    s = s.replace('₹', 'INR ').replace('€', 'EUR ').replace('£', 'GBP ').replace('¥', 'JPY ')
+    s = re.sub(r'\*\*|\*', '', s)
+    return s.encode('latin-1', 'ignore').decode('latin-1').strip()
 
 
 def generate_stock_pdf_bytes(
@@ -59,20 +61,34 @@ def generate_stock_pdf_bytes(
         "Operating Margin": f"{op_margin * 100:.2f}%" if op_margin is not None else "N/A",
     }
 
+    # Build Ownership & Holdings lines if available
+    holdings_lines = []
+    mh = holdings.get('major')
+    insiders_pct = None
+    if mh is not None and not mh.empty:
+        try:
+            data = mh.iloc[:, 0].to_dict()
+            insiders_pct = data.get('insidersPercentHeld')
+            inst_pct = data.get('institutionsPercentHeld')
+            float_held = data.get('institutionsFloatPercentHeld')
+            inst_count = data.get('institutionsCount')
+            if insiders_pct is not None:
+                holdings_lines.append(f"Shares Held by Insiders: {insiders_pct * 100:.3f}%")
+            if inst_pct is not None:
+                holdings_lines.append(f"Shares Held by Institutions: {inst_pct * 100:.3f}%")
+            if float_held is not None:
+                holdings_lines.append(f"Float Held by Institutions: {float_held * 100:.3f}%")
+            if inst_count is not None:
+                holdings_lines.append(f"Total Institutions Holding Shares: {int(inst_count):,}")
+        except Exception:
+            pass
+
     # Build Liquidity & Free-Float lines
     is_subunit = fast_data.get('is_subunit', False)
     major_price = (current_price / 100.0) if (is_subunit and current_price) else current_price
     total_shares = info.get('sharesOutstanding') or fast_data.get('shares')
     if not total_shares and market_cap and major_price and major_price > 0:
         total_shares = market_cap / major_price
-
-    insiders_pct = None
-    mh = holdings.get('major')
-    if mh is not None and not mh.empty:
-        try:
-            insiders_pct = mh.iloc[:, 0].to_dict().get('insidersPercentHeld')
-        except Exception:
-            pass
 
     liquidity_lines = []
     if total_shares and total_shares > 0:
@@ -85,7 +101,8 @@ def generate_stock_pdf_bytes(
             liquidity_lines.append(f"Outside Free-Float Shares: {int(float_shares):,} ({(float_shares / total_shares) * 100:.2f}%)")
         liquidity_lines.append(f"Latest Session Volume: {int(latest_vol):,} shares ({(latest_vol / float_shares) * 100:.3f}% of float)")
         liquidity_lines.append(f"Average Daily Volume ({period_label}): {int(avg_vol):,} shares")
-
+        if avg_vol > 0:
+            liquidity_lines.append(f"Full Float Turnover Time: ~{float_shares / avg_vol:,.0f} trading days")
     # Build Period Technical Summaries
     start_p, end_p = hist['Open'].iloc[0], hist['Close'].iloc[-1]
     pct_chg = ((end_p - start_p) / start_p) * 100
@@ -127,30 +144,39 @@ def generate_stock_pdf_bytes(
         ('PADDING', (0, 0), (-1, -1), 5),
     ]))
     story.append(tbl)
-    story.append(Spacer(1, 12))
+    story.append(Spacer(1, 10))
 
     # Section 2: Technical Signals
     story.append(Paragraph("<b>2. Technical Signal Overview</b>", styles['Heading2']))
     story.append(Paragraph(f"• Short-Term Signal: {_clean_text(signal_text)}", styles['Normal']))
     story.append(Paragraph(f"• {_clean_text(trend_text)}", styles['Normal']))
-    story.append(Spacer(1, 10))
+    story.append(Spacer(1, 8))
 
-    # Section 3: Share Liquidity
+    sec_num = 3
+    if holdings_lines:
+        story.append(Paragraph(f"<b>{sec_num}. Stock Ownership &amp; Holdings Summary</b>", styles['Heading2']))
+        sec_num += 1
+        for line in holdings_lines:
+            story.append(Paragraph(f"• {_clean_text(line)}", styles['Normal']))
+        story.append(Spacer(1, 8))
+
     if liquidity_lines:
-        story.append(Paragraph("<b>3. Outside Share Liquidity &amp; Free-Float Supply</b>", styles['Heading2']))
+        story.append(Paragraph(f"<b>{sec_num}. Outside Share Liquidity &amp; Free-Float Supply</b>", styles['Heading2']))
+        sec_num += 1
         for line in liquidity_lines:
             story.append(Paragraph(f"• {_clean_text(line)}", styles['Normal']))
-        story.append(Spacer(1, 10))
+        story.append(Spacer(1, 8))
 
-    # Section 4: Technical Commentary
-    story.append(Paragraph(f"<b>4. {period_label} Technical &amp; Price Action Analysis</b>", styles['Heading2']))
+    story.append(Paragraph(f"<b>{sec_num}. {period_label} Technical &amp; Price Action Analysis</b>", styles['Heading2']))
+    sec_num += 1
     for summary in tech_summaries:
         story.append(Paragraph(f"• {_clean_text(summary)}", styles['Normal']))
-    story.append(Spacer(1, 12))
 
-    # Section 5: Embedded Charts
-    story.append(Paragraph(f"<b>5. Technical Charts ({period_label})</b>", styles['Heading2']))
-    fig, axes = plt.subplots(3, 1, figsize=(7.5, 7.2), sharex=True)
+    # Start Page 2 cleanly so heading and 4-panel chart never split across pages
+    story.append(PageBreak())
+    story.append(Paragraph(f"<b>{sec_num}. Technical Charts ({period_label})</b>", styles['Heading2']))
+
+    fig, axes = plt.subplots(4, 1, figsize=(7.5, 8.6), sharex=True)
     axes[0].plot(hist.index, hist['Close'], label='Close', color='blue')
     axes[0].plot(hist.index, hist['SMA20'], label='SMA 20', color='green')
     axes[0].plot(hist.index, hist['SMA50'], label='SMA 50', color='red')
@@ -158,18 +184,22 @@ def generate_stock_pdf_bytes(
     axes[0].legend(loc='upper left', fontsize=8)
     axes[0].grid(True)
 
-    axes[1].plot(hist.index, hist['RSI'], color='purple', label='RSI (14)')
-    axes[1].axhline(70, color='red', linestyle='--')
-    axes[1].axhline(30, color='green', linestyle='--')
-    axes[1].set_title("RSI (14)")
+    axes[1].bar(hist.index, hist['Volume'], color='gray', label='Volume')
+    axes[1].set_title("Trading Volume")
     axes[1].grid(True)
 
-    axes[2].plot(hist.index, hist['MACD'], color='black', label='MACD')
-    axes[2].plot(hist.index, hist['Signal'], color='orange', label='Signal')
-    axes[2].axhline(0, color='gray', linestyle='--')
-    axes[2].set_title("MACD")
-    axes[2].legend(loc='upper left', fontsize=8)
+    axes[2].plot(hist.index, hist['RSI'], color='purple', label='RSI (14)')
+    axes[2].axhline(70, color='red', linestyle='--')
+    axes[2].axhline(30, color='green', linestyle='--')
+    axes[2].set_title("RSI (14)")
     axes[2].grid(True)
+
+    axes[3].plot(hist.index, hist['MACD'], color='black', label='MACD')
+    axes[3].plot(hist.index, hist['Signal'], color='orange', label='Signal')
+    axes[3].axhline(0, color='gray', linestyle='--')
+    axes[3].set_title("MACD")
+    axes[3].legend(loc='upper left', fontsize=8)
+    axes[3].grid(True)
 
     fig.autofmt_xdate()
     plt.tight_layout()
@@ -177,7 +207,7 @@ def generate_stock_pdf_bytes(
     fig.savefig(img_buf, format='png', dpi=140)
     plt.close(fig)
     img_buf.seek(0)
-    story.append(RLImage(img_buf, width=510, height=490))
+    story.append(RLImage(img_buf, width=510, height=580))
     story.append(Spacer(1, 10))
 
     story.append(Paragraph(
