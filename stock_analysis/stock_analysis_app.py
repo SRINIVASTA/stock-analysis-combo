@@ -468,8 +468,12 @@ def plot_macd_chart(hist, period_label, currency_symbol):
 def explain_macd_difference(macd_series, signal_series, period_label, currency_symbol, curr_price):
     diff = macd_series.iloc[-1] - signal_series.iloc[-1]
     prev_diff = macd_series.iloc[-2] - signal_series.iloc[-2] if len(macd_series) >= 2 else diff
+    shift_word = "strengthening" if abs(diff) > abs(prev_diff) else "narrowing"
     st.subheader(f"📊 MACD - Signal Line Difference ({period_label})")
-    st.write(f"Current difference between MACD and Signal Line at **{currency_symbol}{curr_price:.2f}**: **{diff:.4f}** (spread is **{'strengthening' if abs(diff) > abs(prev_diff) else 'narrowing'}** compared to the prior session's **{prev_diff:.4f}**).")
+    st.write(
+        f"Current difference between MACD and Signal Line at **{currency_symbol}{curr_price:.2f}**: "
+        f"**{diff:.4f}** (spread is **{shift_word}** compared to the prior session's **{prev_diff:.4f}**)."
+    )
 ---
 
 ### Block 8 of 8: Main App Execution & Entry Point
