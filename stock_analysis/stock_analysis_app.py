@@ -19,8 +19,8 @@ except st.errors.StreamlitAPIException:
 def get_currency_symbol(currency_code, symbol=""):
     if not currency_code:
         currency_code = 'INR' if symbol.upper().endswith(('.NS', '.BO')) else 'USD'
-    symbols = {'INR': '₹', 'USD': '$', 'EUR': '€', 'GBP': '£', 'JPY': '¥'}
-    return symbols.get(currency_code, '$')
+    symbols = {'INR': '₹', 'USD': r'\$', 'EUR': '€', 'GBP': '£', 'JPY': '¥'}
+    return symbols.get(currency_code, r'\$')
 
 def get_period_label(period):
     labels = {
@@ -375,11 +375,19 @@ def print_share_liquidity(hist, info, fast_data, holdings, period_label):
         st.warning(f"**Retail Execution Rating:** {rating_badge}") if avg_vol >= 50_000 else st.error(f"**Retail Execution Rating:** {rating_badge}")
     )
 
+    is_inr = (fast_data or {}).get('currency') == 'INR'
+
     def _fmt_shares(num):
-        if num >= 1e7:
-            return f"{num / 1e7:,.2f} Cr ({num:,.0f})"
-        elif num >= 1e5:
-            return f"{num / 1e5:,.2f} L ({num:,.0f})"
+        if is_inr:
+            if num >= 1e7:
+                return f"{num / 1e7:,.2f} Cr ({num:,.0f})"
+            elif num >= 1e5:
+                return f"{num / 1e5:,.2f} L ({num:,.0f})"
+        else:
+            if num >= 1e9:
+                return f"{num / 1e9:,.2f} B ({num:,.0f})"
+            elif num >= 1e6:
+                return f"{num / 1e6:,.2f} M ({num:,.0f})"
         return f"{num:,.0f}"
 
     lines = [
