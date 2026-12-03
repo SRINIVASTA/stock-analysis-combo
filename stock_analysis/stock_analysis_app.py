@@ -85,7 +85,6 @@ def format_close_time(last_date, symbol):
         return f"At close: {dt_localized.strftime('%B %d at %I:%M:%S %p')} {offset_formatted}"
     except Exception as e:
         return f"At close: (time formatting unavailable: {e})"
-
 def _get_row_val(df, candidates, col_idx=0, sum_cols=None):
     if df is None or df.empty:
         return None
@@ -168,6 +167,7 @@ def extract_fundamentals_fallback(stock, current_price, market_cap, shares_outst
     except Exception:
         pass
     return derived
+
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_cached_stock_bundle(symbol, period):
     stock = yf.Ticker(symbol)
@@ -229,7 +229,6 @@ def fetch_cached_stock_bundle(symbol, period):
             holdings[key] = None
 
     return hist, info, fast_data, holdings, None
-
 def print_all_holdings(holdings, fast_data=None):
     st.subheader("🏛️ Stock Ownership & Holdings Breakdown")
     mh = holdings.get('major')
@@ -353,7 +352,7 @@ def get_long_term_macd_trend(macd_series):
         return "📈 Long-Term MACD Trend: **Bullish**", "green"
     else:
         return "⚖️ Long-Term MACD Trend: **Neutral / Uncertain**", "orange"
-# ------------------- Charts with Period-Specific Text Analysis -------------------
+# ------------------- Charts with Period-Specific Price & Technical Analysis -------------------
 
 def plot_candlestick_chart(hist, period_label, currency_symbol):
     fig = go.Figure(data=[go.Candlestick(
@@ -366,7 +365,6 @@ def plot_candlestick_chart(hist, period_label, currency_symbol):
     fig.update_layout(title=f"Candlestick Chart ({period_label})", xaxis_title="Date", yaxis_title="Price", xaxis_rangeslider_visible=False)
     st.plotly_chart(fig, use_container_width=True)
 
-    # Period-specific Price Action Summary
     start_price = hist['Open'].iloc[0]
     end_price = hist['Close'].iloc[-1]
     period_high = hist['High'].max()
@@ -403,7 +401,6 @@ def plot_sma_chart(hist, period_label, currency_symbol):
     st.pyplot(fig)
     plt.close(fig)
 
-    # Period-specific Moving Average Summary
     curr_close = hist['Close'].iloc[-1]
     sma20 = hist['SMA20'].dropna()
     sma50 = hist['SMA50'].dropna()
@@ -436,7 +433,7 @@ def plot_sma_chart(hist, period_label, currency_symbol):
         Crossovers between SMAs can signal potential buy or sell points.
         """)
 
-def plot_volume_chart(hist, period_label):
+def plot_volume_chart(hist, period_label, currency_symbol):
     fig, ax = plt.subplots()
     ax.bar(hist.index, hist['Volume'], color='gray')
     ax.set_title(f"Trading Volume ({period_label})")
@@ -444,19 +441,21 @@ def plot_volume_chart(hist, period_label):
     st.pyplot(fig)
     plt.close(fig)
 
-    # Period-specific Volume Summary
     avg_vol = hist['Volume'].mean()
-    max_vol = hist['Volume'].max()
-    max_vol_date = hist['Volume'].idxmax().strftime('%b %d, %Y')
+    max_vol_idx = hist['Volume'].idxmax()
+    max_vol = hist.loc[max_vol_idx, 'Volume']
+    max_vol_price = hist.loc[max_vol_idx, 'Close']
+    max_vol_date = max_vol_idx.strftime('%b %d, %Y')
     latest_vol = hist['Volume'].iloc[-1]
+    latest_price = hist['Close'].iloc[-1]
     vol_ratio = (latest_vol / avg_vol) if avg_vol > 0 else 1.0
     activity_desc = "above average (elevated participation)" if vol_ratio > 1.1 else ("below average (quieter trading)" if vol_ratio < 0.9 else "in line with average")
 
     st.markdown(f"""
     **📝 {period_label} Volume Activity Summary:**
     - **Average Daily Volume:** **{int(avg_vol):,}** shares over the **{period_label}** period.
-    - **Latest Session Volume:** **{int(latest_vol):,}** shares ({vol_ratio:.2f}x of period average — **{activity_desc}**).
-    - **Peak Volume Spike:** **{int(max_vol):,}** shares recorded on **{max_vol_date}**.
+    - **Latest Session Volume:** **{int(latest_vol):,}** shares at **{currency_symbol}{latest_price:.2f}** ({vol_ratio:.2f}x of period average — **{activity_desc}**).
+    - **Peak Volume Spike:** **{int(max_vol):,}** shares recorded on **{max_vol_date}** at **{currency_symbol}{max_vol_price:.2f}**.
     """)
 
     with st.expander("📘 Learn More about Trading Volume"):
@@ -464,8 +463,7 @@ def plot_volume_chart(hist, period_label):
         Volume shows the number of shares traded during a specific time.
         High volume often confirms price movements; low volume may indicate weak interest.
         """)
-
-def plot_rsi_chart(hist, period_label):
+def plot_rsi_chart(hist, period_label, currency_symbol):
     fig, ax = plt.subplots()
     ax.plot(hist.index, hist['RSI'], color='purple')
     ax.axhline(70, color='red', linestyle='--', label='Overbought')
@@ -476,13 +474,23 @@ def plot_rsi_chart(hist, period_label):
     st.pyplot(fig)
     plt.close(fig)
 
-    # Period-specific RSI Summary
     rsi_valid = hist['RSI'].dropna()
     if not rsi_valid.empty:
         curr_rsi = rsi_valid.iloc[-1]
-        min_rsi = rsi_valid.min()
-        max_rsi = rsi_valid.max()
+        curr_price = hist['Close'].iloc[-1]
+
+        min_idx = rsi_valid.idxmin()
+        min_rsi = rsi_valid.loc[min_idx]
+        min_rsi_price = hist.loc[min_idx, 'Close']
+        min_rsi_date = min_idx.strftime('%b %d, %Y')
+
+        max_idx = rsi_valid.idxmax()
+        max_rsi = rsi_valid.loc[max_idx]
+        max_rsi_price = hist.loc[max_idx, 'Close']
+        max_rsi_date = max_idx.strftime('%b %d, %Y')
+
         avg_rsi = rsi_valid.mean()
+
         if curr_rsi > 70:
             zone = "Overbought (> 70) — potential pullback risk"
         elif curr_rsi < 30:
@@ -494,8 +502,10 @@ def plot_rsi_chart(hist, period_label):
 
         st.markdown(f"""
         **📝 {period_label} RSI Momentum Summary:**
-        - **Current RSI (14):** **{curr_rsi:.2f}** — currently in the **{zone}**.
-        - **{period_label} RSI Range:** Low of **{min_rsi:.2f}**, High of **{max_rsi:.2f}**, and Period Average of **{avg_rsi:.2f}**.
+        - **Current RSI (14):** **{curr_rsi:.2f}** at stock price **{currency_symbol}{curr_price:.2f}** — currently in the **{zone}**.
+        - **{period_label} RSI Low:** **{min_rsi:.2f}** when stock traded at **{currency_symbol}{min_rsi_price:.2f}** ({min_rsi_date}).
+        - **{period_label} RSI High:** **{max_rsi:.2f}** when stock traded at **{currency_symbol}{max_rsi_price:.2f}** ({max_rsi_date}).
+        - **{period_label} Average RSI:** **{avg_rsi:.2f}**.
         """)
 
     with st.expander("📘 Learn More about RSI (Relative Strength Index)"):
@@ -506,7 +516,7 @@ def plot_rsi_chart(hist, period_label):
         RSI helps identify momentum shifts.
         """)
 
-def plot_macd_chart(hist, period_label):
+def plot_macd_chart(hist, period_label, currency_symbol):
     fig, ax = plt.subplots()
     ax.plot(hist.index, hist['MACD'], label='MACD', color='black')
     ax.plot(hist.index, hist['Signal'], label='Signal Line', color='orange')
@@ -517,19 +527,32 @@ def plot_macd_chart(hist, period_label):
     st.pyplot(fig)
     plt.close(fig)
 
-    # Period-specific MACD Summary
-    macd_valid = hist[['MACD', 'Signal']].dropna()
+    macd_valid = hist[['MACD', 'Signal', 'Close']].dropna()
     if not macd_valid.empty:
         curr_macd = macd_valid['MACD'].iloc[-1]
         curr_sig = macd_valid['Signal'].iloc[-1]
+        curr_price = macd_valid['Close'].iloc[-1]
         diff = curr_macd - curr_sig
+
         above_zero = (macd_valid['MACD'] > 0).sum()
-        total_pts = len(macd_valid)
-        bullish_pct = (above_zero / total_pts) * 100
+        bullish_pct = (above_zero / len(macd_valid)) * 100
+
+        spread = macd_valid['MACD'] - macd_valid['Signal']
+        crossovers = spread[(spread > 0) != (spread.shift(1) > 0)].iloc[1:]
+        if not crossovers.empty:
+            last_cross_idx = crossovers.index[-1]
+            cross_type = "Bullish Crossover" if crossovers.iloc[-1] > 0 else "Bearish Crossover"
+            cross_price = macd_valid.loc[last_cross_idx, 'Close']
+            cross_date = last_cross_idx.strftime('%b %d, %Y')
+            price_since_cross = ((curr_price - cross_price) / cross_price) * 100
+            crossover_note = f"- **Latest Crossover:** **{cross_type}** occurred on **{cross_date}** at **{currency_symbol}{cross_price:.2f}** (stock is **{price_since_cross:+.2f}%** since then at **{currency_symbol}{curr_price:.2f}**)."
+        else:
+            crossover_note = f"- **Latest Crossover:** No crossover occurred within the **{period_label}** window (current stock price: **{currency_symbol}{curr_price:.2f}**)."
 
         st.markdown(f"""
         **📝 {period_label} MACD Trend & Momentum Summary:**
-        - **Current Readings:** MACD Line at **{curr_macd:.4f}** vs. Signal Line at **{curr_sig:.4f}** (Histogram spread: **{diff:+.4f}**).
+        - **Current Readings (at {currency_symbol}{curr_price:.2f}):** MACD Line at **{curr_macd:.4f}** vs. Signal Line at **{curr_sig:.4f}** (Histogram spread: **{diff:+.4f}**).
+        {crossover_note}
         - **{period_label} Regime:** The MACD line spent **{bullish_pct:.1f}%** of the **{period_label}** timeframe in positive territory (> 0).
         - **Immediate Signal:** {'Bullish momentum (MACD above Signal)' if diff > 0 else 'Bearish momentum (MACD below Signal)'}.
         """)
@@ -544,13 +567,13 @@ def plot_macd_chart(hist, period_label):
         - MACD crossing below Signal = Bearish.
         """)
 
-def explain_macd_difference(macd_series, signal_series, period_label):
+def explain_macd_difference(macd_series, signal_series, period_label, currency_symbol, curr_price):
     diff = macd_series.iloc[-1] - signal_series.iloc[-1]
     prev_diff = macd_series.iloc[-2] - signal_series.iloc[-2] if len(macd_series) >= 2 else diff
     momentum_shift = "strengthening" if abs(diff) > abs(prev_diff) else "narrowing"
 
     st.subheader(f"📊 MACD - Signal Line Difference ({period_label})")
-    st.write(f"Current difference between MACD and Signal Line: **{diff:.4f}** (spread is **{momentum_shift}** compared to the prior session's **{prev_diff:.4f}**).")
+    st.write(f"Current difference between MACD and Signal Line at **{currency_symbol}{curr_price:.2f}**: **{diff:.4f}** (spread is **{momentum_shift}** compared to the prior session's **{prev_diff:.4f}**).")
 
     with st.expander("📘 Learn More about MACD Difference"):
         st.markdown("""
@@ -559,7 +582,6 @@ def explain_macd_difference(macd_series, signal_series, period_label):
         - Negative difference: Bearish momentum.
         Larger magnitude = stronger momentum.
         """)
-
 # ------------------- Main App -------------------
 
 def main():
@@ -677,15 +699,15 @@ def main():
         plot_sma_chart(hist, period_label, currency_symbol)
 
         st.subheader(f"📊 Volume Chart ({period_label})")
-        plot_volume_chart(hist, period_label)
+        plot_volume_chart(hist, period_label, currency_symbol)
 
         st.subheader(f"📉 RSI Indicator ({period_label})")
-        plot_rsi_chart(hist, period_label)
+        plot_rsi_chart(hist, period_label, currency_symbol)
 
         st.subheader(f"📈 MACD Indicator ({period_label})")
-        plot_macd_chart(hist, period_label)
+        plot_macd_chart(hist, period_label, currency_symbol)
 
-        explain_macd_difference(hist['MACD'], hist['Signal'], period_label)
+        explain_macd_difference(hist['MACD'], hist['Signal'], period_label, currency_symbol, current_price)
 
         csv = hist.to_csv()
         st.download_button("📥 Download Historical Data", data=csv, file_name=f"{symbol}_{period}_data.csv", mime='text/csv')
