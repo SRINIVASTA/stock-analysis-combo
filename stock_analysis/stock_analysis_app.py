@@ -772,6 +772,9 @@ def main():
         st.subheader(f"📈 Price History with SMA ({period_label})")
         plot_sma_chart(hist, period_label, currency_symbol)
 
+        st.subheader(f"📊 Volume Chart ({period_label})")
+        plot_volume_chart(hist, period_label, currency_symbol)
+
         st.subheader(f"📉 RSI Indicator ({period_label})")
         plot_rsi_chart(hist, period_label, currency_symbol)
 
