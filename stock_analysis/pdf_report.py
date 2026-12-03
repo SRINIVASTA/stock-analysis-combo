@@ -8,7 +8,7 @@ from reportlab.lib import colors
 
 
 def _clean_text(text):
-    """Replaces non-Latin1 currency glyphs (like ₹) with readable ASCII equivalents and strips markdown."""
+    """Replaces non-Latin1 currency glyphs with readable ASCII equivalents and strips markdown."""
     s = str(text)
     s = s.replace('₹', 'INR ').replace('€', 'EUR ').replace('£', 'GBP ').replace('¥', 'JPY ')
     s = re.sub(r'\*\*|\*', '', s)
@@ -40,7 +40,7 @@ def generate_stock_pdf_bytes(
     fast_data=None,
     holdings=None,
 ):
-    """Generates a complete, formatted PDF research report and returns raw PDF bytes."""
+    """Generates a complete, formatted PDF research report including Support & Resistance levels."""
     info = info or {}
     fast_data = fast_data or {}
     holdings = holdings or {}
@@ -103,6 +103,18 @@ def generate_stock_pdf_bytes(
         liquidity_lines.append(f"Average Daily Volume ({period_label}): {int(avg_vol):,} shares")
         if avg_vol > 0:
             liquidity_lines.append(f"Full Float Turnover Time: ~{float_shares / avg_vol:,.0f} trading days")
+
+    # Compute Support & Resistance Levels
+    last = hist.iloc[-1]
+    prev = hist.iloc[-2] if len(hist) >= 2 else last
+    pivot = float((prev['High'] + prev['Low'] + prev['Close']) / 3.0)
+    r1 = float((2 * pivot) - prev['Low'])
+    s1 = float((2 * pivot) - prev['High'])
+    r2 = float(pivot + (prev['High'] - prev['Low']))
+    s2 = float(pivot - (prev['High'] - prev['Low']))
+    swing_high = float(hist['High'].max())
+    swing_low = float(hist['Low'].min())
+
     # Build Period Technical Summaries
     start_p, end_p = hist['Open'].iloc[0], hist['Close'].iloc[-1]
     pct_chg = ((end_p - start_p) / start_p) * 100
@@ -110,9 +122,10 @@ def generate_stock_pdf_bytes(
     macd_diff_val = hist['MACD'].iloc[-1] - hist['Signal'].iloc[-1]
 
     tech_summaries = [
-        f"{period_label} Return: {pct_chg:+.2f}% (Open {plain_sym}{start_p:.2f} to Close {plain_sym}{end_p:.2f}; Range {plain_sym}{hist['Low'].min():.2f} - {plain_sym}{hist['High'].max():.2f}).",
-        f"Latest RSI (14): {curr_rsi_val:.2f} at {plain_sym}{end_p:.2f}.",
-        f"Latest MACD - Signal Spread: {macd_diff_val:+.4f} at {plain_sym}{end_p:.2f}.",
+        f"{period_label} Return: {pct_chg:+.2f}% (Open {plain_sym}{start_p:.2f} to Close {plain_sym}{end_p:.2f}; Range {plain_sym}{swing_low:.2f} - {plain_sym}{swing_high:.2f}).",
+        f"Resistance Levels: Immediate R1 at {plain_sym}{r1:.2f} | R2 at {plain_sym}{r2:.2f} | Period High at {plain_sym}{swing_high:.2f}.",
+        f"Support Levels: Pivot Point at {plain_sym}{pivot:.2f} | Immediate S1 at {plain_sym}{s1:.2f} | S2 at {plain_sym}{s2:.2f} | Period Low at {plain_sym}{swing_low:.2f}.",
+        f"Latest RSI (14): {curr_rsi_val:.2f} at {plain_sym}{end_p:.2f} | Latest MACD - Signal Spread: {macd_diff_val:+.4f}.",
     ]
 
     # Assemble PDF Document
@@ -167,21 +180,25 @@ def generate_stock_pdf_bytes(
             story.append(Paragraph(f"• {_clean_text(line)}", styles['Normal']))
         story.append(Spacer(1, 8))
 
-    story.append(Paragraph(f"<b>{sec_num}. {period_label} Technical &amp; Price Action Analysis</b>", styles['Heading2']))
+    story.append(Paragraph(f"<b>{sec_num}. {period_label} Technical, Support &amp; Resistance Analysis</b>", styles['Heading2']))
     sec_num += 1
     for summary in tech_summaries:
         story.append(Paragraph(f"• {_clean_text(summary)}", styles['Normal']))
 
-    # Start Page 2 cleanly so heading and 4-panel chart never split across pages
+    # Page 2: 4-Panel Technical Charts with Support & Resistance Overlays
     story.append(PageBreak())
-    story.append(Paragraph(f"<b>{sec_num}. Technical Charts ({period_label})</b>", styles['Heading2']))
+    story.append(Paragraph(f"<b>{sec_num}. Technical Charts with Support &amp; Resistance ({period_label})</b>", styles['Heading2']))
 
     fig, axes = plt.subplots(4, 1, figsize=(7.5, 8.6), sharex=True)
     axes[0].plot(hist.index, hist['Close'], label='Close', color='blue')
     axes[0].plot(hist.index, hist['SMA20'], label='SMA 20', color='green')
     axes[0].plot(hist.index, hist['SMA50'], label='SMA 50', color='red')
-    axes[0].set_title(f"{symbol} Price & Moving Averages ({period_label})")
-    axes[0].legend(loc='upper left', fontsize=8)
+    axes[0].axhline(swing_high, color='darkred', linestyle='--', linewidth=1, label=f"Resistance ({swing_high:.2f})")
+    axes[0].axhline(r1, color='orange', linestyle=':', linewidth=0.9, label=f"R1 ({r1:.2f})")
+    axes[0].axhline(s1, color='limegreen', linestyle=':', linewidth=0.9, label=f"S1 ({s1:.2f})")
+    axes[0].axhline(swing_low, color='darkgreen', linestyle='--', linewidth=1, label=f"Support ({swing_low:.2f})")
+    axes[0].set_title(f"{symbol} Price, Moving Averages & Support/Resistance ({period_label})")
+    axes[0].legend(loc='upper left', fontsize=7, ncol=2)
     axes[0].grid(True)
 
     axes[1].bar(hist.index, hist['Volume'], color='gray', label='Volume')
