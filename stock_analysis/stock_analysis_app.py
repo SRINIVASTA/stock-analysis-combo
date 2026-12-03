@@ -289,6 +289,7 @@ def print_share_liquidity(hist, info, fast_data, holdings, period_label):
     if not total_shares or total_shares <= 0:
         st.info("Share count data unavailable for this ticker to compute free-float liquidity.")
         return
+
     insiders_pct, inst_pct, mh = None, None, holdings.get('major')
     if mh is not None and not mh.empty:
         try:
@@ -296,18 +297,24 @@ def print_share_liquidity(hist, info, fast_data, holdings, period_label):
             insiders_pct, inst_pct = data.get('insidersPercentHeld'), data.get('institutionsPercentHeld')
         except Exception:
             pass
-    float_shares = info.get('floatShares') or (total_shares * (1.0 - insiders_pct) if insiders_pct is not None else total_shares)
-    insider_shares = total_shares - float_shares
+
+    raw_float = info.get('floatShares')
+    has_float_data = (raw_float is not None) or (insiders_pct is not None)
+    float_shares = raw_float or (total_shares * (1.0 - insiders_pct) if insiders_pct is not None else total_shares)
+    insider_shares = max(total_shares - float_shares, 0)
     inst_shares = (total_shares * inst_pct) if inst_pct is not None else None
     retail_open_shares = max(float_shares - inst_shares, 0) if inst_shares is not None else None
+
     latest_vol, avg_vol, total_period_vol = float(hist['Volume'].iloc[-1]), float(hist['Volume'].mean()), float(hist['Volume'].sum())
     zero_vol_days = int((hist['Volume'] == 0).sum())
+
     if avg_vol >= 500_000 and float_shares >= 5_000_000 and zero_vol_days == 0:
         st.success("**Retail Execution Rating:** 🟢 **High Liquidity (Instant Execution)** — Deep public order book; retail orders buy/sell immediately during market hours with tight spreads.")
     elif avg_vol >= 50_000 and zero_vol_days <= 1:
         st.warning("**Retail Execution Rating:** 🟡 **Moderate Liquidity (Good Execution)** — Adequate daily volume for retail orders, though large market orders may see slight slippage.")
     else:
         st.error("**Retail Execution Rating:** 🔴 **Low / Thin Liquidity Warning** — Low daily volume or locked circuit sessions; use **Limit Orders** and expect slower fills.")
+
     is_inr = ((fast_data or {}).get('currency') or '').upper() == 'INR'
     def _fmt_shares(num):
         if is_inr:
@@ -317,17 +324,29 @@ def print_share_liquidity(hist, info, fast_data, holdings, period_label):
             if num >= 1e9: return f"{num / 1e9:,.2f} B ({num:,.0f})"
             if num >= 1e6: return f"{num / 1e6:,.2f} M ({num:,.0f})"
         return f"{num:,.0f}"
-    lines = [
-        f"- **Total Issued Shares:** **{_fmt_shares(total_shares)}**",
-        f"- **Locked-in Promoter / Insider Shares:** **{_fmt_shares(insider_shares)}** ({(insider_shares / total_shares) * 100:.2f}%)",
-        f"- **Outside Free-Float Shares (Tradable Pool):** **{_fmt_shares(float_shares)}** ({(float_shares / total_shares) * 100:.2f}% of company)",
-    ]
+
+    if has_float_data:
+        lines = [
+            f"- **Total Issued Shares:** **{_fmt_shares(total_shares)}**",
+            f"- **Locked-in Promoter / Insider Shares:** **{_fmt_shares(insider_shares)}** ({(insider_shares / total_shares) * 100:.2f}%)",
+            f"- **Outside Free-Float Shares (Tradable Pool):** **{_fmt_shares(float_shares)}** ({(float_shares / total_shares) * 100:.2f}% of company)",
+        ]
+    else:
+        lines = [
+            f"- **Total Issued Shares:** **{_fmt_shares(total_shares)}**",
+            f"- **Locked-in Promoter / Insider Shares:** *Temporarily unavailable from Yahoo Finance*",
+            f"- **Outside Free-Float Shares (Tradable Pool):** *Showing total issued pool (**{_fmt_shares(total_shares)}**) while insider split is rate-limited*",
+        ]
+
     if retail_open_shares is not None:
         lines.append(f"- **Non-Institutional Public / Retail Float:** **{_fmt_shares(retail_open_shares)}** (excluding institutional holdings)")
+
     lines.append(f"- **Daily Liquid Share Rotation:** **{int(latest_vol):,}** shares traded today (**{(latest_vol / float_shares) * 100:.3f}%** of outside free-float shares; {period_label} daily avg: **{(avg_vol / float_shares) * 100:.3f}%**).")
     lines.append(f"- **Cumulative {period_label} Shares Traded:** **{int(total_period_vol):,}** shares (**{(total_period_vol / float_shares) * 100:.2f}%** of total outside float rotated over {period_label}).")
+
     if avg_vol > 0:
         lines.append(f"- **Full Float Turnover Time:** At current average volume, it takes **~{float_shares / avg_vol:,.0f} trading days** for the entire outside free-float to rotate once.")
+
     st.markdown("\n".join(lines))
 def plot_candlestick_chart(hist, period_label, currency_symbol):
     fig = go.Figure(data=[go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close'])])
