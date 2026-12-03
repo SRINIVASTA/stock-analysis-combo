@@ -61,20 +61,16 @@ def format_close_time(last_date, meta=None):
         tz_name = meta.get('exchangeTimezoneName')
         local_tz = pytz.timezone(tz_name) if tz_name else pytz.UTC
         close_dt = None
-        trading_periods = meta.get('tradingPeriods')
-        if isinstance(trading_periods, dict) and 'regular' in trading_periods:
-            reg = trading_periods['regular']
-            if isinstance(reg, list) and len(reg) > 0 and len(reg[-1]) > 0:
-                end_ts = reg[-1][-1].get('end')
-                if end_ts:
-                    close_dt = datetime.fromtimestamp(end_ts, tz=local_tz)
-        if close_dt is None and meta.get('regularMarketTime'):
-            close_dt = datetime.fromtimestamp(meta['regularMarketTime'], tz=local_tz)
-        if close_dt is None:
-            if getattr(last_date, 'tzinfo', None) is not None:
-                close_dt = last_date.astimezone(local_tz)
+        rmt = meta.get('regularMarketTime')
+        if rmt is not None:
+            if isinstance(rmt, (int, float)):
+                close_dt = datetime.fromtimestamp(rmt, tz=local_tz)
             else:
-                close_dt = local_tz.localize(datetime.combine(last_date.date(), datetime.min.time()))
+                ts = pd.Timestamp(rmt)
+                close_dt = ts.tz_convert(local_tz) if ts.tzinfo else local_tz.localize(ts.to_pydatetime())
+        if close_dt is None:
+            ts = pd.Timestamp(last_date)
+            close_dt = ts.tz_convert(local_tz) if ts.tzinfo else local_tz.localize(ts.to_pydatetime())
         offset = close_dt.strftime('%z')
         offset_formatted = f"GMT{offset[:3]}:{offset[3:]}" if offset else "UTC"
         tz_abbr = close_dt.strftime('%Z')
@@ -337,7 +333,7 @@ def plot_candlestick_chart(hist, period_label, currency_symbol):
     fig = go.Figure(data=[go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close'])])
     fig.update_layout(title=f"Candlestick Chart ({period_label})", xaxis_title="Date", yaxis_title="Price", xaxis_rangeslider_visible=False)
     st.plotly_chart(fig, use_container_width=True)
-    start_price, end_price = hist['Open'].iloc, hist['Close'].iloc[-1]
+    start_price, end_price = hist['Open'].iloc[0], hist['Close'].iloc[-1]
     pct_change = ((end_price - start_price) / start_price) * 100
     green_days, red_days = int((hist['Close'] >= hist['Open']).sum()), int((hist['Close'] < hist['Open']).sum())
     st.markdown(f"**📝 {period_label} Price Action Summary:**\n- Over the **{period_label}** window, the stock **{'gained' if pct_change >= 0 else 'declined'} by {abs(pct_change):.2f}%** (from **{currency_symbol}{start_price:.2f}** to **{currency_symbol}{end_price:.2f}**).\n- **Trading Range:** High of **{currency_symbol}{hist['High'].max():.2f}** and Low of **{currency_symbol}{hist['Low'].min():.2f}**.\n- **Session Breadth:** **{green_days}** bullish (green) sessions vs. **{red_days}** bearish (red) sessions out of {len(hist)} trading days.")
