@@ -7,28 +7,30 @@ import ta
 import pytz
 from datetime import datetime, time
 
-st.set_page_config(page_title="📈 Stock Analysis App", layout="wide")
+try:
+    st.set_page_config(page_title="📈 Stock Analysis App", layout="wide")
+except st.errors.StreamlitAPIException:
+    pass
 
 # ------------------- Utilities -------------------
 
-def get_currency_symbol(currency_code):
+def get_currency_symbol(currency_code, symbol=""):
+    if not currency_code:
+        currency_code = 'INR' if symbol.upper().endswith(('.NS', '.BO')) else 'USD'
     symbols = {'INR': '₹', 'USD': '$', 'EUR': '€', 'GBP': '£', 'JPY': '¥'}
-    return symbols.get(currency_code, '')
+    return symbols.get(currency_code, '$')
 
 def format_close_time(last_date, symbol):
     try:
         symbol_lower = symbol.lower()
-        if symbol_lower.endswith('.ns'):
+        if symbol_lower.endswith(('.ns', '.bo')):
             local_tz = pytz.timezone('Asia/Kolkata')
             close_time = time(15, 30)
         elif symbol_lower.endswith('.hk'):
             local_tz = pytz.timezone('Asia/Hong_Kong')
             close_time = time(16, 0)
-        elif symbol_lower.endswith('.us') or symbol_lower.endswith('.nasdaq') or symbol_lower.endswith('.nyse'):
-            local_tz = pytz.timezone('US/Eastern')
-            close_time = time(16, 0)
         else:
-            local_tz = pytz.UTC
+            local_tz = pytz.timezone('US/Eastern')
             close_time = time(16, 0)
 
         dt_naive = datetime.combine(last_date.date(), close_time)
@@ -39,28 +41,66 @@ def format_close_time(last_date, symbol):
     except Exception as e:
         return f"At close: (time formatting unavailable: {e})"
 
-def print_major_holders(stock):
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_cached_stock_bundle(symbol, period):
+    stock = yf.Ticker(symbol)
+    hist = stock.history(period=period)
+    if hist.empty:
+        return None, {}, {}, None, "No historical data found."
+
+    hist.dropna(inplace=True)
+    hist['SMA20'] = hist['Close'].rolling(window=20).mean()
+    hist['SMA50'] = hist['Close'].rolling(window=50).mean()
+    hist['RSI'] = ta.momentum.RSIIndicator(hist['Close'], window=14).rsi()
+    macd = ta.trend.MACD(hist['Close'])
+    hist['MACD'] = macd.macd()
+    hist['Signal'] = macd.macd_signal()
+
+    try:
+        info = stock.info or {}
+    except Exception:
+        info = {}
+
+    fast_data = {}
+    try:
+        fi = stock.fast_info
+        fast_data = {
+            'currency': getattr(fi, 'currency', None),
+            'marketCap': getattr(fi, 'market_cap', None),
+            'lastPrice': getattr(fi, 'last_price', None),
+            'lastVolume': getattr(fi, 'last_volume', None),
+        }
+    except Exception:
+        pass
+
     try:
         mh = stock.major_holders
+    except Exception:
+        mh = None
+
+    return hist, info, fast_data, mh, None
+
+def print_major_holders(mh):
+    try:
         if mh is None or mh.empty:
-            st.write("No major holders data available.")
+            st.info("No major holders data available.")
             return
 
         data = mh.iloc[:, 0].to_dict()
-        insiders = data.get('insidersPercentHeld', None)
-        institutions = data.get('institutionsPercentHeld', None)
-        float_held = data.get('institutionsFloatPercentHeld', None)
-        institutions_count = data.get('institutionsCount', None)
+        insiders = data.get('insidersPercentHeld')
+        institutions = data.get('institutionsPercentHeld')
+        float_held = data.get('institutionsFloatPercentHeld')
+        institutions_count = data.get('institutionsCount')
 
         st.subheader("Major Holders Breakdown:")
         if insiders is not None:
-            st.write(f"{insiders * 100:.3f}% of Shares Held by Insiders")
+            st.write(f"- **{insiders * 100:.3f}%** of Shares Held by Insiders")
         if institutions is not None:
-            st.write(f"{institutions * 100:.3f}% of Shares Held by Institutions")
+            st.write(f"- **{institutions * 100:.3f}%** of Shares Held by Institutions")
         if float_held is not None:
-            st.write(f"{float_held * 100:.3f}% of Float Held by Institutions")
+            st.write(f"- **{float_held * 100:.3f}%** of Float Held by Institutions")
         if institutions_count is not None:
-            st.write(f"{int(institutions_count)} Institutions Holding Shares")
+            st.write(f"- **{int(institutions_count)}** Institutions Holding Shares")
 
         with st.expander("📘 Learn More about Major Holders"):
             st.markdown("""
@@ -71,22 +111,6 @@ def print_major_holders(stock):
             """)
     except Exception as e:
         st.write(f"Error fetching major holders: {e}")
-
-def fetch_stock_data(symbol, period):
-    stock = yf.Ticker(symbol)
-    hist = stock.history(period=period)
-    if hist.empty:
-        return None, None, "No historical data found."
-
-    hist.dropna(inplace=True)
-    hist['SMA20'] = hist['Close'].rolling(window=20).mean()
-    hist['SMA50'] = hist['Close'].rolling(window=50).mean()
-    hist['RSI'] = ta.momentum.RSIIndicator(hist['Close'], window=14).rsi()
-    macd = ta.trend.MACD(hist['Close'])
-    hist['MACD'] = macd.macd()
-    hist['Signal'] = macd.macd_signal()
-
-    return stock, hist, None
 
 def generate_signal(rsi, macd, signal_line):
     try:
@@ -106,7 +130,7 @@ def generate_signal(rsi, macd, signal_line):
             messages.append("📉 MACD indicates a **bearish** crossover.")
 
         return " ".join(messages)
-    except:
+    except Exception:
         return "Unable to generate signal summary."
 
 def get_long_term_macd_trend(macd_series):
@@ -120,6 +144,7 @@ def get_long_term_macd_trend(macd_series):
         return "📈 Long-Term MACD Trend: **Bullish**", "green"
     else:
         return "⚖️ Long-Term MACD Trend: **Neutral / Uncertain**", "orange"
+# ------------------- Charts -------------------
 
 def plot_candlestick_chart(hist):
     fig = go.Figure(data=[go.Candlestick(
@@ -149,6 +174,7 @@ def plot_sma_chart(hist):
     ax.grid(True)
     fig.autofmt_xdate()
     st.pyplot(fig)
+    plt.close(fig)
 
     with st.expander("📘 Learn More about Simple Moving Averages (SMA)"):
         st.markdown("""
@@ -164,6 +190,7 @@ def plot_volume_chart(hist):
     ax.set_title("Trading Volume")
     fig.autofmt_xdate()
     st.pyplot(fig)
+    plt.close(fig)
 
     with st.expander("📘 Learn More about Trading Volume"):
         st.markdown("""
@@ -180,6 +207,7 @@ def plot_rsi_chart(hist):
     ax.legend()
     fig.autofmt_xdate()
     st.pyplot(fig)
+    plt.close(fig)
 
     with st.expander("📘 Learn More about RSI (Relative Strength Index)"):
         st.markdown("""
@@ -197,6 +225,7 @@ def plot_macd_chart(hist):
     ax.legend()
     fig.autofmt_xdate()
     st.pyplot(fig)
+    plt.close(fig)
 
     with st.expander("📘 Learn More about MACD and Signal Line"):
         st.markdown("""
@@ -225,58 +254,64 @@ def explain_macd_difference(macd_series, signal_series):
 
 def main():
     st.sidebar.title("📋 Stock Controls")
-    symbol = st.sidebar.text_input("Stock Symbol (e.g., AAPL, RELIANCE.NS):", value="RELIANCE.NS")
-    period = st.sidebar.selectbox("Time Period", ['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y', '10y', 'ytd', 'max'])
-    fetch_button = st.sidebar.button("📥 Fetch Stock Data")
+    symbol = st.sidebar.text_input("Stock Symbol (e.g., AAPL, RELIANCE.NS):", value="RELIANCE.NS").strip().upper()
+    period = st.sidebar.selectbox("Time Period", ['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y', '10y', 'ytd', 'max'], index=3)
+
+    if "data_loaded" not in st.session_state:
+        st.session_state.data_loaded = False
+
+    if st.sidebar.button("📥 Fetch Stock Data"):
+        st.session_state.data_loaded = True
 
     st.title("📊 Welcome to Stock Analysis Tool")
 
-    if fetch_button:
-        stock, hist, error = fetch_stock_data(symbol, period)
+    if st.session_state.data_loaded and symbol:
+        hist, info, fast_data, mh, error = fetch_cached_stock_bundle(symbol, period)
         if error:
             st.error(error)
             return
 
-        info = stock.info
-        longName = info.get('longName', 'Unknown Company')
-        currency = info.get('currency', 'INR')
-        currency_symbol = get_currency_symbol(currency)
-        current_price = info.get('currentPrice', hist['Close'].iloc[-1])
-        book_value = info.get("bookValue", None)
-        face_value = info.get("faceValue", "N/A")
-        isin = info.get("isin", "N/A")
-        formatted_time = format_close_time(hist.index[-1], symbol)
+        long_name = info.get('longName') or info.get('shortName') or symbol
+        currency = info.get('currency') or fast_data.get('currency')
+        currency_symbol = get_currency_symbol(currency, symbol)
 
-        eps = info.get('trailingEps', None)
-        roe_yahoo = info.get('returnOnEquity', None)
+        current_price = info.get('currentPrice') or fast_data.get('lastPrice') or hist['Close'].iloc[-1]
+        market_cap = info.get('marketCap') or fast_data.get('marketCap')
+        market_cap_str = f"{currency_symbol}{market_cap / 1e12:.2f} T" if market_cap else "N/A"
 
-        # Calculate ROE if Yahoo ROE missing or zero
+        volume = info.get('volume') or fast_data.get('lastVolume') or int(hist['Volume'].iloc[-1])
+        volume_str = f"{volume:,}" if volume else "N/A"
+
+        book_value = info.get("bookValue")
+        eps = info.get('trailingEps')
+        roe_yahoo = info.get('returnOnEquity')
+
         if roe_yahoo is None or roe_yahoo == 0:
-            if eps is not None and book_value is not None and book_value != 0:
-                calculated_roe = (eps / book_value) * 100
-            else:
-                calculated_roe = 0
+            calculated_roe = (eps / book_value) * 100 if (eps and book_value) else 0
         else:
             calculated_roe = roe_yahoo * 100
 
         roe_display = f"{calculated_roe:.2f}%" if calculated_roe != 0 else "N/A"
-
-        dividend_yield = info.get('dividendYield', 0)
+        dividend_yield = info.get('dividendYield')
         dividend_yield_pct = f"{dividend_yield * 100:.2f}%" if dividend_yield else "N/A"
+        op_margin = info.get('operatingMargins')
+        op_margin_str = f"{op_margin * 100:.2f}%" if op_margin is not None else "N/A"
 
-        st.subheader(f"🏢 {longName} ({symbol})")
+        formatted_time = format_close_time(hist.index[-1], symbol)
+
+        st.subheader(f"🏢 {long_name} ({symbol})")
         st.markdown(f"""
         - **Current Price:** {currency_symbol}{current_price:.2f}
         - **{formatted_time}**
-        - **Market Cap:** {currency_symbol}{info.get('marketCap', 0)/1e12:.2f} T
+        - **Market Cap:** {market_cap_str}
         - **P/E Ratio:** {info.get('trailingPE', 'N/A')}
         - **Dividend Yield:** {dividend_yield_pct}
-        - **Volume:** {info.get('volume', 'N/A')}
-        - **Book Value:** {currency_symbol}{book_value if book_value is not None else 'N/A'}
+        - **Volume:** {volume_str}
+        - **Book Value:** {f"{currency_symbol}{book_value}" if book_value is not None else 'N/A'}
         - **EPS (TTM):** {eps if eps is not None else 'N/A'}
         - **ROE:** {roe_display}
         - **Debt to Equity:** {info.get('debtToEquity', 'N/A')}
-        - **Operating Margin:** {info.get('operatingMargins', 0) * 100:.2f}%
+        - **Operating Margin:** {op_margin_str}
         """)
 
         with st.expander("📘 Learn More about Summary Metrics"):
@@ -292,7 +327,6 @@ def main():
             - **Operating Margin:** Profitability from operations.
             """)
 
-        # Short-Term Signal
         signal_text = generate_signal(hist['RSI'], hist['MACD'], hist['Signal'])
         st.info(signal_text)
         with st.expander("📘 Learn More about Short-Term Signals"):
@@ -301,7 +335,6 @@ def main():
             - **MACD Crossover:** Bullish or bearish momentum shifts.
             """)
 
-        # Long-Term MACD Meter
         trend_text, trend_color = get_long_term_macd_trend(hist['MACD'])
         st.markdown(f"<h4 style='color:{trend_color}'>{trend_text}</h4>", unsafe_allow_html=True)
         with st.expander("📘 Learn More about Long-Term MACD Trend"):
@@ -312,43 +345,31 @@ def main():
             - Neutral = Mixed signals.
             """)
 
-        # Major Holders
-        print_major_holders(stock)
+        print_major_holders(mh)
 
-        # Candlestick Chart
         st.subheader("🕯️ Candlestick Chart")
         plot_candlestick_chart(hist)
 
-        # SMA Plot
         st.subheader("📈 Price History with SMA")
         plot_sma_chart(hist)
 
-        # Volume Chart
         st.subheader("📊 Volume Chart")
         plot_volume_chart(hist)
 
-        # RSI Plot
         st.subheader("📉 RSI Indicator")
         plot_rsi_chart(hist)
 
-        # MACD Plot
         st.subheader("📈 MACD Indicator")
         plot_macd_chart(hist)
 
-        # MACD vs Signal difference
         explain_macd_difference(hist['MACD'], hist['Signal'])
 
-        # CSV Download
         csv = hist.to_csv()
         st.download_button("📥 Download Historical Data", data=csv, file_name=f"{symbol}_{period}_data.csv", mime='text/csv')
 
-        # Live price refresh
         if st.button("🔄 Refresh Current Price"):
-            try:
-                live_price = yf.Ticker(symbol).info.get('currentPrice')
-                st.metric("Live Price", f"{currency_symbol}{live_price:.2f}")
-            except:
-                st.error("Could not fetch live price.")
+            st.cache_data.clear()
+            st.rerun()
 
 if __name__ == "__main__":
     main()
