@@ -8,6 +8,7 @@ import pytz
 import re
 import requests
 from datetime import datetime
+from stock_analysis.pdf_report import generate_stock_pdf_bytes
 
 try:
     st.set_page_config(page_title="📈 Stock Analysis App", layout="wide")
@@ -489,7 +490,31 @@ def main():
         st.subheader(f"📈 MACD Indicator ({period_label})")
         plot_macd_chart(hist, period_label, currency_symbol)
         explain_macd_difference(hist['MACD'], hist['Signal'], period_label, currency_symbol, current_price)
-        st.download_button("📥 Download Historical Data", data=hist.to_csv(), file_name=f"{symbol}_{period}_data.csv", mime='text/csv')
+
+        col1, col2 = st.columns(2)
+        with col1:
+            st.download_button(
+                "📥 Download Historical Data",
+                data=hist.to_csv(),
+                file_name=f"{symbol}_{period}_data.csv",
+                mime='text/csv'
+            )
+        with col2:
+            pdf_bytes = generate_stock_pdf_bytes(
+                symbol, long_name, period, period_label, formatted_time,
+                currency_symbol, major_symbol, current_price, market_cap,
+                pe_val, dividend_yield_pct, volume, book_value, eps,
+                calculated_roe, dte_val, op_margin,
+                generate_signal(hist['RSI'], hist['MACD'], hist['Signal']),
+                trend_text, hist, info=info, fast_data=fast_data, holdings=holdings
+            )
+            st.download_button(
+                "📄 Download PDF Research Report",
+                data=pdf_bytes,
+                file_name=f"{symbol}_{period}_report.pdf",
+                mime="application/pdf"
+            )
+
         if st.button("🔄 Refresh Current Price"):
             st.cache_data.clear()
             st.rerun()
