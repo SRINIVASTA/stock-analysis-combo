@@ -55,16 +55,29 @@ def _get_row_val(df, candidates, col_idx=0, sum_cols=None):
                 return float(series.iloc[col_idx])
     return None
 
-def extract_fundamentals_fallback(stock, current_price, market_cap, shares_outstanding):
-    """Computes fundamental metrics from financial statements when stock.info is blocked."""
+def extract_fundamentals_fallback(stock, current_price, market_cap, shares_outstanding, last_trade_date):
+    """Computes fundamental metrics & trailing dividend yield when stock.info is blocked."""
     derived = {}
+    try:
+        divs = stock.dividends
+        if divs is not None and not divs.empty and current_price and current_price > 0:
+            cutoff = pd.Timestamp(last_trade_date) - pd.Timedelta(days=365)
+            if divs.index.tz is not None and cutoff.tz is None:
+                cutoff = cutoff.tz_localize(divs.index.tz)
+            elif divs.index.tz is None and cutoff.tz is not None:
+                cutoff = cutoff.tz_localize(None)
+            ttm_divs = divs[divs.index >= cutoff].sum()
+            if ttm_divs > 0:
+                derived['dividendYield'] = float(ttm_divs / current_price)
+    except Exception:
+        pass
+
     try:
         q_inc = stock.quarterly_income_stmt
         a_inc = stock.income_stmt
         q_bal = stock.quarterly_balance_sheet
         a_bal = stock.balance_sheet
 
-        # Trailing 12M Net Income & Operating Income (sum last 4 quarters, else latest annual)
         net_income = _get_row_val(q_inc, ['Net Income', 'Net Income Common Stockholders'], sum_cols=4)
         if net_income is None:
             net_income = _get_row_val(a_inc, ['Net Income', 'Net Income Common Stockholders'], col_idx=0)
@@ -77,7 +90,6 @@ def extract_fundamentals_fallback(stock, current_price, market_cap, shares_outst
         if revenue is None:
             revenue = _get_row_val(a_inc, ['Total Revenue', 'Operating Revenue'], col_idx=0)
 
-        # Latest Balance Sheet items
         bal = q_bal if (q_bal is not None and not q_bal.empty) else a_bal
         equity = _get_row_val(bal, ['Stockholders Equity', 'Total Equity Gross Minority Interest', 'Common Stock Equity'])
         total_debt = _get_row_val(bal, ['Total Debt', 'Long Term Debt And Capital Lease Obligation', 'Long Term Debt'])
@@ -85,7 +97,6 @@ def extract_fundamentals_fallback(stock, current_price, market_cap, shares_outst
         if not shares and market_cap and current_price:
             shares = market_cap / current_price
 
-        # EPS (TTM) & P/E Ratio
         eps = _get_row_val(q_inc, ['Diluted EPS', 'Basic EPS'], sum_cols=4)
         if eps is None:
             eps = _get_row_val(a_inc, ['Diluted EPS', 'Basic EPS'], col_idx=0)
@@ -97,32 +108,27 @@ def extract_fundamentals_fallback(stock, current_price, market_cap, shares_outst
             if eps > 0 and current_price:
                 derived['trailingPE'] = round(current_price / eps, 2)
 
-        # Book Value per Share
         if equity is not None and shares:
             derived['bookValue'] = round(equity / shares, 2)
 
-        # ROE
         if net_income is not None and equity and equity != 0:
             derived['returnOnEquity'] = net_income / equity
 
-        # Debt to Equity (percentage format matching Yahoo Finance convention)
         if total_debt is not None and equity and equity != 0:
             derived['debtToEquity'] = round((total_debt / equity) * 100, 2)
 
-        # Operating Margin
         if op_income is not None and revenue and revenue != 0:
             derived['operatingMargins'] = op_income / revenue
 
     except Exception:
         pass
     return derived
-
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_cached_stock_bundle(symbol, period):
     stock = yf.Ticker(symbol)
     hist = stock.history(period=period)
     if hist.empty:
-        return None, {}, {}, None, "No historical data found."
+        return None, {}, {}, {}, "No historical data found."
 
     hist.dropna(inplace=True)
     hist['SMA20'] = hist['Close'].rolling(window=20).mean()
@@ -150,53 +156,90 @@ def fetch_cached_stock_bundle(symbol, period):
     except Exception:
         pass
 
-    # If stock.info is missing core fundamental ratios, compute from financial statements
-    if not info.get('trailingPE') or not info.get('trailingEps'):
-        current_price = info.get('currentPrice') or fast_data.get('lastPrice') or hist['Close'].iloc[-1]
-        market_cap = info.get('marketCap') or fast_data.get('marketCap')
-        derived = extract_fundamentals_fallback(stock, current_price, market_cap, fast_data.get('shares'))
+    current_price = info.get('currentPrice') or fast_data.get('lastPrice') or hist['Close'].iloc[-1]
+    market_cap = info.get('marketCap') or fast_data.get('marketCap')
+    if not info.get('trailingPE') or not info.get('trailingEps') or not info.get('dividendYield'):
+        derived = extract_fundamentals_fallback(
+            stock, current_price, market_cap, fast_data.get('shares'), hist.index[-1]
+        )
         for k, v in derived.items():
             if info.get(k) is None:
                 info[k] = v
 
-    try:
-        mh = stock.major_holders
-    except Exception:
-        mh = None
+    holdings = {}
+    for key, attr in [
+        ('major', 'major_holders'),
+        ('institutional', 'institutional_holders'),
+        ('mutualfund', 'mutualfund_holders'),
+        ('insider', 'insider_transactions'),
+    ]:
+        try:
+            df = getattr(stock, attr)
+            holdings[key] = df if (df is not None and not df.empty) else None
+        except Exception:
+            holdings[key] = None
 
-    return hist, info, fast_data, mh, None
+    return hist, info, fast_data, holdings, None
 
-def print_major_holders(mh):
-    try:
-        if mh is None or mh.empty:
-            st.info("No major holders data available.")
-            return
+def print_all_holdings(holdings):
+    st.subheader("🏛️ Stock Ownership & Holdings Breakdown")
+    mh = holdings.get('major')
+    inst = holdings.get('institutional')
+    mf = holdings.get('mutualfund')
+    insider = holdings.get('insider')
 
-        data = mh.iloc[:, 0].to_dict()
-        insiders = data.get('insidersPercentHeld')
-        institutions = data.get('institutionsPercentHeld')
-        float_held = data.get('institutionsFloatPercentHeld')
-        institutions_count = data.get('institutionsCount')
+    has_any = any(df is not None and not df.empty for df in [mh, inst, mf, insider])
+    if not has_any:
+        st.info("No major, institutional, mutual fund, or insider holdings data available for this ticker.")
+        return
 
-        st.subheader("Major Holders Breakdown:")
-        if insiders is not None:
-            st.write(f"- **{insiders * 100:.3f}%** of Shares Held by Insiders")
-        if institutions is not None:
-            st.write(f"- **{institutions * 100:.3f}%** of Shares Held by Institutions")
-        if float_held is not None:
-            st.write(f"- **{float_held * 100:.3f}%** of Float Held by Institutions")
-        if institutions_count is not None:
-            st.write(f"- **{int(institutions_count)}** Institutions Holding Shares")
+    # 1. Major Holders Summary
+    if mh is not None and not mh.empty:
+        st.markdown("**1. Major Holders Summary**")
+        try:
+            data = mh.iloc[:, 0].to_dict()
+            insiders = data.get('insidersPercentHeld')
+            institutions = data.get('institutionsPercentHeld')
+            float_held = data.get('institutionsFloatPercentHeld')
+            institutions_count = data.get('institutionsCount')
 
-        with st.expander("📘 Learn More about Major Holders"):
-            st.markdown("""
-            **Major Holders** are large shareholders that can influence stock price and company decisions:
-            - **Insiders:** Company executives and employees holding shares.
-            - **Institutions:** Investment firms, mutual funds, pension funds owning shares.
-            - **Float:** Shares available for trading (excluding locked-in shares).
-            """)
-    except Exception as e:
-        st.write(f"Error fetching major holders: {e}")
+            if any(v is not None for v in [insiders, institutions, float_held, institutions_count]):
+                if insiders is not None:
+                    st.write(f"- **{insiders * 100:.3f}%** of Shares Held by Insiders")
+                if institutions is not None:
+                    st.write(f"- **{institutions * 100:.3f}%** of Shares Held by Institutions")
+                if float_held is not None:
+                    st.write(f"- **{float_held * 100:.3f}%** of Float Held by Institutions")
+                if institutions_count is not None:
+                    st.write(f"- **{int(institutions_count)}** Institutions Holding Shares")
+            else:
+                st.dataframe(mh, use_container_width=True)
+        except Exception:
+            st.dataframe(mh, use_container_width=True)
+
+    # 2. Top Institutional Holders
+    if inst is not None and not inst.empty:
+        st.markdown("**2. Top Institutional Holders**")
+        st.dataframe(inst, use_container_width=True, hide_index=True)
+
+    # 3. Top Mutual Fund Holders
+    if mf is not None and not mf.empty:
+        st.markdown("**3. Top Mutual Fund Holders**")
+        st.dataframe(mf, use_container_width=True, hide_index=True)
+
+    # 4. Recent Insider Transactions
+    if insider is not None and not insider.empty:
+        st.markdown("**4. Recent Insider Transactions**")
+        st.dataframe(insider.head(15), use_container_width=True, hide_index=True)
+
+    with st.expander("📘 Learn More about Stock Holdings"):
+        st.markdown("""
+        **Stock Holdings** show who owns the company's shares and recent insider activity:
+        - **Insiders:** Company executives, directors, and key employees holding shares.
+        - **Institutions:** Large investment banks, hedge funds, and pension funds.
+        - **Mutual Funds:** Pooled retail/institutional funds holding the stock.
+        - **Float:** Shares available for public trading (excluding locked-in insider shares).
+        """)
 
 def generate_signal(rsi, macd, signal_line):
     try:
@@ -352,7 +395,7 @@ def main():
     st.title("📊 Welcome to Stock Analysis Tool")
 
     if st.session_state.stock_analysis_loaded and symbol:
-        hist, info, fast_data, mh, error = fetch_cached_stock_bundle(symbol, period)
+        hist, info, fast_data, holdings, error = fetch_cached_stock_bundle(symbol, period)
         if error:
             st.error(error)
             return
@@ -437,7 +480,7 @@ def main():
             - Neutral = Mixed signals.
             """)
 
-        print_major_holders(mh)
+        print_all_holdings(holdings)
 
         st.subheader("🕯️ Candlestick Chart")
         plot_candlestick_chart(hist)
