@@ -193,9 +193,12 @@ def print_all_holdings(holdings):
         st.info("No major, institutional, mutual fund, or insider holdings data available for this ticker.")
         return
 
-    # 1. Major Holders Summary
+    step = 1
+
+    # Major Holders Summary
     if mh is not None and not mh.empty:
-        st.markdown("**1. Major Holders Summary**")
+        st.markdown(f"**{step}. Major Holders Summary**")
+        step += 1
         try:
             data = mh.iloc[:, 0].to_dict()
             insiders = data.get('insidersPercentHeld')
@@ -217,20 +220,27 @@ def print_all_holdings(holdings):
         except Exception:
             st.dataframe(mh, use_container_width=True)
 
-    # 2. Top Institutional Holders
+    # Top Institutional Holders
     if inst is not None and not inst.empty:
-        st.markdown("**2. Top Institutional Holders**")
+        st.markdown(f"**{step}. Top Institutional Holders**")
+        step += 1
         st.dataframe(inst, use_container_width=True, hide_index=True)
 
-    # 3. Top Mutual Fund Holders
+    # Top Mutual Fund Holders
     if mf is not None and not mf.empty:
-        st.markdown("**3. Top Mutual Fund Holders**")
+        st.markdown(f"**{step}. Top Mutual Fund Holders**")
+        step += 1
         st.dataframe(mf, use_container_width=True, hide_index=True)
 
-    # 4. Recent Insider Transactions
+    # Recent Insider Transactions
     if insider is not None and not insider.empty:
-        st.markdown("**4. Recent Insider Transactions**")
-        st.dataframe(insider.head(15), use_container_width=True, hide_index=True)
+        st.markdown(f"**{step}. Recent Insider Transactions**")
+        step += 1
+        # Drop empty URL column if all values are blank
+        clean_insider = insider.head(15).dropna(axis=1, how='all')
+        if 'URL' in clean_insider.columns and clean_insider['URL'].astype(str).str.strip().eq('').all():
+            clean_insider = clean_insider.drop(columns=['URL'])
+        st.dataframe(clean_insider, use_container_width=True, hide_index=True)
 
     with st.expander("📘 Learn More about Stock Holdings"):
         st.markdown("""
