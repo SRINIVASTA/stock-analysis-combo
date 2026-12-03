@@ -320,6 +320,79 @@ def print_all_holdings(holdings, fast_data=None):
         - **Float:** Shares available for public trading (excluding locked-in insider shares).
         """)
 
+def print_share_liquidity(hist, info, fast_data, holdings, period_label):
+    st.subheader(f"🌊 Outside Share Liquidity & Free-Float Supply ({period_label})")
+
+    curr_price = info.get('currentPrice') or fast_data.get('lastPrice') or hist['Close'].iloc[-1]
+    market_cap = info.get('marketCap') or fast_data.get('marketCap')
+    total_shares = info.get('sharesOutstanding') or fast_data.get('shares')
+    if not total_shares and market_cap and curr_price and curr_price > 0:
+        total_shares = market_cap / curr_price
+
+    if not total_shares or total_shares <= 0:
+        st.info("Share count data unavailable for this ticker to compute free-float liquidity.")
+        return
+
+    insiders_pct = None
+    inst_pct = None
+    mh = holdings.get('major')
+    if mh is not None and not mh.empty:
+        try:
+            data = mh.iloc[:, 0].to_dict()
+            insiders_pct = data.get('insidersPercentHeld')
+            inst_pct = data.get('institutionsPercentHeld')
+        except Exception:
+            pass
+
+    float_shares = info.get('floatShares')
+    if not float_shares and insiders_pct is not None:
+        float_shares = total_shares * (1.0 - insiders_pct)
+    elif not float_shares:
+        float_shares = total_shares
+
+    insider_shares = total_shares - float_shares
+    inst_shares = (total_shares * inst_pct) if inst_pct is not None else None
+    retail_open_shares = max(float_shares - inst_shares, 0) if inst_shares is not None else None
+
+    latest_vol = float(hist['Volume'].iloc[-1])
+    avg_vol = float(hist['Volume'].mean())
+    total_period_vol = float(hist['Volume'].sum())
+
+    float_turnover_today = (latest_vol / float_shares) * 100
+    float_turnover_avg = (avg_vol / float_shares) * 100
+    days_to_turn_float = (float_shares / avg_vol) if avg_vol > 0 else None
+
+    def _fmt_shares(num):
+        if num >= 1e7:
+            return f"{num / 1e7:,.2f} Cr ({num:,.0f})"
+        elif num >= 1e5:
+            return f"{num / 1e5:,.2f} L ({num:,.0f})"
+        return f"{num:,.0f}"
+
+    lines = [
+        f"- **Total Issued Shares:** **{_fmt_shares(total_shares)}**",
+        f"- **Locked-in Promoter / Insider Shares:** **{_fmt_shares(insider_shares)}** ({(insider_shares / total_shares) * 100:.2f}%)",
+        f"- **Outside Free-Float Shares (Tradable Pool):** **{_fmt_shares(float_shares)}** ({(float_shares / total_shares) * 100:.2f}% of company)",
+    ]
+    if retail_open_shares is not None:
+        lines.append(f"- **Non-Institutional Public / Retail Float:** **{_fmt_shares(retail_open_shares)}** (excluding institutional holdings)")
+
+    lines.extend([
+        f"- **Daily Liquid Share Rotation:** **{int(latest_vol):,}** shares traded today (**{float_turnover_today:.3f}%** of outside free-float shares; {period_label} daily avg: **{float_turnover_avg:.3f}%**).",
+        f"- **Cumulative {period_label} Shares Traded:** **{int(total_period_vol):,}** shares (**{(total_period_vol / float_shares) * 100:.2f}%** of total outside float rotated over {period_label}).",
+    ])
+    if days_to_turn_float:
+        lines.append(f"- **Full Float Turnover Time:** At current average volume, it takes **~{days_to_turn_float:,.0f} trading days** for the entire outside free-float to rotate once.")
+
+    st.markdown("\n".join(lines))
+
+    with st.expander("📘 Learn More about Outside Share Liquidity"):
+        st.markdown("""
+        - **Free-Float Shares:** Total shares minus locked-in promoter/insider holdings. This is the actual supply of shares circulating outside in the public market.
+        - **Daily Liquid Share Rotation (%):** Shows what fraction of the tradable float changes hands each day. Higher rotation = deeper share liquidity and tighter bid-ask spreads.
+        - **Low Float Stocks:** When promoters hold 70%–75%+, the outside free-float is tight, meaning sudden demand causes sharper price moves.
+        """)
+
 def generate_signal(rsi, macd, signal_line):
     try:
         latest_rsi = rsi.iloc[-1]
@@ -691,15 +764,13 @@ def main():
             """)
 
         print_all_holdings(holdings, fast_data)
+        print_share_liquidity(hist, info, fast_data, holdings, period_label)
 
         st.subheader(f"🕯️ Candlestick Chart ({period_label})")
         plot_candlestick_chart(hist, period_label, currency_symbol)
 
         st.subheader(f"📈 Price History with SMA ({period_label})")
         plot_sma_chart(hist, period_label, currency_symbol)
-
-        st.subheader(f"📊 Volume Chart ({period_label})")
-        plot_volume_chart(hist, period_label, currency_symbol)
 
         st.subheader(f"📉 RSI Indicator ({period_label})")
         plot_rsi_chart(hist, period_label, currency_symbol)
