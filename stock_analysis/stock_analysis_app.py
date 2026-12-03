@@ -164,14 +164,20 @@ def fetch_cached_stock_bundle(symbol, period):
     hist['MACD'] = macd.macd()
     hist['Signal'] = macd.macd_signal()
     try:
-        meta = stock.history_metadata or {}
+        raw_meta = stock.history_metadata or {}
+        clean_meta = {
+            'currency': raw_meta.get('currency'),
+            'exchangeTimezoneName': raw_meta.get('exchangeTimezoneName'),
+            'regularMarketTime': raw_meta.get('regularMarketTime'),
+        }
     except Exception:
-        meta = {}
+        clean_meta = {}
     try:
-        info = stock.info or {}
+        raw_info = stock.info or {}
+        info = {k: v for k, v in raw_info.items() if isinstance(v, (str, int, float, bool, type(None)))}
     except Exception:
         info = {}
-    fast_data = {'meta': meta}
+    fast_data = {'meta': clean_meta}
     try:
         fi = stock.fast_info
         fast_data.update({
@@ -183,7 +189,7 @@ def fetch_cached_stock_bundle(symbol, period):
         })
     except Exception:
         pass
-    stock_currency = meta.get('currency') or fast_data.get('currency') or info.get('currency') or 'USD'
+    stock_currency = clean_meta.get('currency') or fast_data.get('currency') or info.get('currency') or 'USD'
     is_subunit = (len(stock_currency) == 3 and stock_currency[-1].islower())
     fx_rate, fx_curr = get_live_fx_rate(stock_currency)
     fast_data['currency'], fast_data['is_subunit'], fast_data['fx_rate'] = fx_curr, is_subunit, fx_rate
@@ -198,7 +204,7 @@ def fetch_cached_stock_bundle(symbol, period):
     for key, attr in [('major', 'major_holders'), ('institutional', 'institutional_holders'), ('mutualfund', 'mutualfund_holders'), ('insider', 'insider_transactions')]:
         try:
             df = getattr(stock, attr)
-            holdings[key] = df if (df is not None and not df.empty) else None
+            holdings[key] = df.copy() if (df is not None and not df.empty) else None
         except Exception:
             holdings[key] = None
     return hist, info, fast_data, holdings, None
