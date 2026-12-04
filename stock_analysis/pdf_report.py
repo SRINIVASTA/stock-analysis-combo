@@ -2,22 +2,45 @@ import re
 from io import BytesIO
 import pandas as pd
 import matplotlib.pyplot as plt
+from deep_translator import GoogleTranslator
 from reportlab.platypus import Paragraph, Spacer, Table, TableStyle, Image as RLImage, PageBreak
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib import colors
 
 try:
-    from stock_analysis.pdf_letterhead import build_branded_pdf
+    from stock_analysis.pdf_letterhead import build_branded_pdf, get_fonts_for_language
 except ImportError:
-    from pdf_letterhead import build_branded_pdf
+    from pdf_letterhead import build_branded_pdf, get_fonts_for_language
 
 
 def _clean_text(text):
-    """Replaces non-Latin1 currency glyphs with readable ASCII equivalents and strips markdown."""
+    """Replaces non-Latin1 currency glyphs with readable ASCII equivalents and preserves Unicode scripts."""
     s = str(text)
     s = s.replace('₹', 'INR ').replace('€', 'EUR ').replace('£', 'GBP ').replace('¥', 'JPY ')
     s = re.sub(r'\*\*|\*', '', s)
-    return s.encode('latin-1', 'ignore').decode('latin-1').strip()
+    return s.strip()
+
+
+def _translate_text(text: str, lang_code: str) -> str:
+    """Translates English text to target language code while preserving numbers and symbols."""
+    cleaned = _clean_text(text)
+    if lang_code == "en" or not cleaned:
+        return cleaned
+    try:
+        return GoogleTranslator(source="en", target=lang_code).translate(cleaned)
+    except Exception:
+        return cleaned
+
+
+def _translate_batch(lines: list[str], lang_code: str) -> list[str]:
+    """Translates a list of strings in one batch call for speed."""
+    cleaned_lines = [_clean_text(line) for line in lines]
+    if lang_code == "en" or not cleaned_lines:
+        return cleaned_lines
+    try:
+        return GoogleTranslator(source="en", target=lang_code).translate_batch(cleaned_lines)
+    except Exception:
+        return cleaned_lines
 
 
 def _fmt_shares(num, is_inr=False):
@@ -26,8 +49,6 @@ def _fmt_shares(num, is_inr=False):
     if is_inr:
         return f"{val / 1e7:,.2f} Cr ({val:,})"
     return f"{val:,}"
-
-
 def generate_stock_pdf_bytes(
     symbol,
     long_name,
@@ -52,6 +73,7 @@ def generate_stock_pdf_bytes(
     info=None,
     fast_data=None,
     holdings=None,
+    lang_code="en",
 ):
     """Generates a complete, formatted PDF research report with TANAKALA AI SOLUTIONS letterhead."""
     info = info or {}
@@ -103,6 +125,7 @@ def generate_stock_pdf_bytes(
     fx_rate = fast_data.get('usd_to_local') or info.get('usd_to_local')
     if fx_rate:
         holdings_lines.append(f"Insider Value Conversion Rate: 1 USD = {plain_maj}{float(fx_rate):.2f}")
+
     # 3. Outside Share Liquidity & Free-Float Supply
     is_subunit = fast_data.get('is_subunit', False)
     major_price = (current_price / 100.0) if (is_subunit and current_price) else current_price
@@ -132,7 +155,7 @@ def generate_stock_pdf_bytes(
         if avg_rot_pct >= 0.50:
             exec_rating = "High Liquidity (Tight Spreads / Optimal Execution)"
         elif avg_rot_pct >= 0.15:
-            exec_rating = "Moderate Liquidity (Good Execution — Adequate daily volume for retail orders, though large market orders may see slight slippage)"
+            exec_rating = "Moderate Liquidity (Good Execution - Adequate daily volume for retail orders, though large market orders may see slight slippage)"
         else:
             exec_rating = "Low Liquidity (Wide Spreads / Higher Slippage Risk)"
 
@@ -177,7 +200,6 @@ def generate_stock_pdf_bytes(
         f"Support Below: Pivot Point at {plain_sym}{pivot:.2f} | Immediate S1 at {plain_sym}{s1:.2f} | S2 at {plain_sym}{s2:.2f} | Period Low at {plain_sym}{swing_low:.2f}.",
         f"Session Breadth: {bull_sessions} bullish (green) sessions vs. {bear_sessions} bearish (red) sessions out of {total_sessions} trading days.",
     ]
-
     # 5. Moving Average (SMA) Analysis
     sma_lines = []
     if 'SMA20' in hist.columns and 'SMA50' in hist.columns:
@@ -232,7 +254,7 @@ def generate_stock_pdf_bytes(
         rsi_avg_val = float(rsi_series.mean())
 
         rsi_lines = [
-            f"Current RSI (14): {curr_rsi_val:.2f} at {plain_sym}{end_p:.2f} — currently in the {rsi_zone}.",
+            f"Current RSI (14): {curr_rsi_val:.2f} at {plain_sym}{end_p:.2f} - currently in the {rsi_zone}.",
             f"{period_label} RSI Low: {rsi_min_val:.2f} when stock traded at {plain_sym}{rsi_min_price:.2f} ({rsi_min_date}).",
             f"{period_label} RSI High: {rsi_max_val:.2f} when stock traded at {plain_sym}{rsi_max_price:.2f} ({rsi_max_date}).",
             f"{period_label} Average RSI: {rsi_avg_val:.2f}.",
@@ -271,33 +293,43 @@ def generate_stock_pdf_bytes(
             f"{period_label} Regime: The MACD line spent {macd_pos_pct:.1f}% of the {period_label} timeframe in positive territory (> 0).",
             f"Immediate Signal: {imm_signal} (spread is {spread_dir} compared to prior session's {spread_prev:+.4f}).",
         ]
-    # Assemble PDF Story Elements
+    # Assemble Multilingual PDF Story Elements
+    reg_font, bold_font = get_fonts_for_language(lang_code)
+    t = lambda s: _translate_text(s, lang_code)
+
     styles = getSampleStyleSheet()
+    styles['Normal'].fontName = reg_font
+    styles['Title'].fontName = bold_font
+    styles['Heading2'].fontName = bold_font
+    styles['Heading3'].fontName = bold_font
+    styles['Italic'].fontName = reg_font
+
     story = []
 
     story.append(Paragraph(
-        "<font size='9' color='#1f4e78'><b>QUANTITATIVE STOCK FACT SHEET</b></font>",
+        f"<font size='9' color='#1f4e78'><b>{t('QUANTITATIVE STOCK FACT SHEET')}</b></font>",
         styles['Normal']
     ))
     story.append(Spacer(1, 2))
     story.append(Paragraph(f"<b>{_clean_text(long_name)} ({symbol})</b>", styles['Title']))
-    story.append(Paragraph(f"Timeframe: <b>{period_label}</b> | {_clean_text(formatted_time)}", styles['Normal']))
+    story.append(Paragraph(f"{t('Timeframe')}: <b>{t(period_label)}</b> | {_clean_text(formatted_time)}", styles['Normal']))
     story.append(Spacer(1, 10))
 
     # Section 1: Valuation Table
-    story.append(Paragraph("<b>1. Valuation &amp; Fundamental Summary</b>", styles['Heading2']))
-    rows = [["Metric", "Value", "Metric", "Value"]]
+    story.append(Paragraph(f"<b>1. {t('Valuation & Fundamental Summary')}</b>", styles['Heading2']))
+    rows = [[t("Metric"), t("Value"), t("Metric"), t("Value")]]
     items = list(metrics_dict.items())
     for i in range(0, len(items), 2):
         k1, v1 = items[i]
         k2, v2 = items[i + 1] if i + 1 < len(items) else ("", "")
-        rows.append([_clean_text(k1), _clean_text(v1), _clean_text(k2), _clean_text(v2)])
+        rows.append([t(k1), _clean_text(v1), t(k2), _clean_text(v2)])
 
     tbl = Table(rows, colWidths=[125, 135, 125, 135])
     tbl.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1f4e78')),
         ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTNAME', (0, 0), (-1, 0), bold_font),
+        ('FONTNAME', (0, 1), (-1, -1), reg_font),
         ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
         ('BACKGROUND', (0, 1), (-1, -1), colors.whitesmoke),
         ('PADDING', (0, 0), (-1, -1), 5),
@@ -306,17 +338,18 @@ def generate_stock_pdf_bytes(
     story.append(Spacer(1, 10))
 
     # Section 2: Technical Signals
-    story.append(Paragraph("<b>2. Technical Signal Overview</b>", styles['Heading2']))
-    story.append(Paragraph(f"• Short-Term Signal: {_clean_text(signal_text)}", styles['Normal']))
-    story.append(Paragraph(f"• {_clean_text(trend_text)}", styles['Normal']))
+    story.append(Paragraph(f"<b>2. {t('Technical Signal Overview')}</b>", styles['Heading2']))
+    story.append(Paragraph(f"• {t('Short-Term Signal')}: {t(signal_text)}", styles['Normal']))
+    story.append(Paragraph(f"• {t(trend_text)}", styles['Normal']))
     story.append(Spacer(1, 8))
 
     def _add_bullet_section(sec_number, title, lines):
         if not lines:
             return sec_number
-        story.append(Paragraph(f"<b>{sec_number}. {_clean_text(title)}</b>", styles['Heading2']))
-        for line in lines:
-            story.append(Paragraph(f"• {_clean_text(line)}", styles['Normal']))
+        story.append(Paragraph(f"<b>{sec_number}. {t(title)}</b>", styles['Heading2']))
+        translated_lines = _translate_batch(lines, lang_code)
+        for line in translated_lines:
+            story.append(Paragraph(f"• {line}", styles['Normal']))
         story.append(Spacer(1, 8))
         return sec_number + 1
 
@@ -324,10 +357,10 @@ def generate_stock_pdf_bytes(
     sec_num = _add_bullet_section(sec_num, "Stock Ownership & Holdings Summary", holdings_lines)
 
     if isinstance(insider_df, pd.DataFrame) and not insider_df.empty:
-        story.append(Paragraph("<b>Recent Insider Transactions (Top 5)</b>", styles['Heading3']))
+        story.append(Paragraph(f"<b>{t('Recent Insider Transactions (Top 5)')}</b>", styles['Heading3']))
         sub_df = insider_df.head(5).copy()
         cols = [c for c in sub_df.columns if str(c).lower() != 'url'][:4]
-        ins_rows = [[_clean_text(c) for c in cols]]
+        ins_rows = [[t(c) for c in cols]]
         for _, r in sub_df.iterrows():
             ins_rows.append([_clean_text(r[c])[:45] for c in cols])
         col_widths = [85, 85, 250] if len(cols) == 3 else [130] * len(cols)
@@ -335,7 +368,8 @@ def generate_stock_pdf_bytes(
         ins_tbl.setStyle(TableStyle([
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#2f5597')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+            ('FONTNAME', (0, 0), (-1, 0), bold_font),
+            ('FONTNAME', (0, 1), (-1, -1), reg_font),
             ('GRID', (0, 0), (-1, -1), 0.4, colors.grey),
             ('FONTSIZE', (0, 0), (-1, -1), 8),
             ('PADDING', (0, 0), (-1, -1), 4),
@@ -352,7 +386,7 @@ def generate_stock_pdf_bytes(
 
     # Technical Charts Page
     story.append(PageBreak())
-    story.append(Paragraph(f"<b>{sec_num}. Technical Charts with Support &amp; Resistance ({period_label})</b>", styles['Heading2']))
+    story.append(Paragraph(f"<b>{sec_num}. {t(f'Technical Charts with Support & Resistance ({period_label})')}</b>", styles['Heading2']))
 
     fig, axes = plt.subplots(4, 1, figsize=(7.5, 8.6), sharex=True)
     axes[0].plot(hist.index, hist['Close'], label='Close', color='blue')
@@ -393,7 +427,7 @@ def generate_stock_pdf_bytes(
     story.append(Spacer(1, 10))
 
     story.append(Paragraph(
-        "<i>Disclaimer: Investments in securities are subject to market risks. Generated for informational purposes only.</i>",
+        f"<i>{t('Disclaimer: Investments in securities are subject to market risks. Generated for informational purposes only.')}</i>",
         styles['Italic']
     ))
 
