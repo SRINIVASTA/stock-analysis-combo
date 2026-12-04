@@ -13,6 +13,8 @@ except ImportError:
     from pdf_letterhead import build_branded_pdf, get_fonts_for_language
 
 
+from functools import lru_cache
+
 def _clean_text(text):
     """Replaces non-Latin1 currency glyphs with readable ASCII equivalents and preserves Unicode scripts."""
     s = str(text)
@@ -20,6 +22,9 @@ def _clean_text(text):
     s = re.sub(r'\*\*|\*', '', s)
     return s.strip()
 
+@lru_cache(maxsize=512)
+def _cached_translate(text: str, lang_code: str) -> str:
+    return GoogleTranslator(source="en", target=lang_code).translate(text)
 
 def _translate_text(text: str, lang_code: str) -> str:
     """Translates English text to target language code while preserving numbers and symbols."""
@@ -27,21 +32,15 @@ def _translate_text(text: str, lang_code: str) -> str:
     if lang_code == "en" or not cleaned:
         return cleaned
     try:
-        return GoogleTranslator(source="en", target=lang_code).translate(cleaned)
-    except Exception:
+        res = _cached_translate(cleaned, lang_code)
+        return res if res else cleaned
+    except Exception as e:
+        print(f"[Translation Error ({lang_code})]: {e}")
         return cleaned
 
-
 def _translate_batch(lines: list[str], lang_code: str) -> list[str]:
-    """Translates a list of strings in one batch call for speed."""
-    cleaned_lines = [_clean_text(line) for line in lines]
-    if lang_code == "en" or not cleaned_lines:
-        return cleaned_lines
-    try:
-        return GoogleTranslator(source="en", target=lang_code).translate_batch(cleaned_lines)
-    except Exception:
-        return cleaned_lines
-
+    """Translates a list of strings using per-line cached translation."""
+    return [_translate_text(line, lang_code) for line in lines]
 
 def _fmt_shares(num, is_inr=False):
     """Formats share counts with Indian Crores (Cr) when applicable."""
