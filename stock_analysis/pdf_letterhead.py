@@ -1,231 +1,252 @@
+from datetime import datetime
+import io
 import os
 import re
-from io import BytesIO
-from datetime import datetime
 from zoneinfo import ZoneInfo
-import streamlit as st
-from reportlab.lib.pagesizes import letter
-from reportlab.platypus import SimpleDocTemplate, Spacer, Flowable
+from PIL import Image, ImageChops
 from reportlab.lib import colors
+from reportlab.lib.pagesizes import letter, portrait
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import Flowable, SimpleDocTemplate, Spacer
+import streamlit as st
 
 
-def _clean_text(text):
-    """Preserves round bullets (•) and dashes in WinAnsi (cp1252) while replacing currency glyphs."""
-    s = str(text)
-    s = (
-        s.replace('₹', 'INR ')
-         .replace('€', 'EUR ')
-         .replace('£', 'GBP ')
-         .replace('¥', 'JPY ')
-         .replace('—', '-')
-         .replace('–', '-')
-    )
-    s = re.sub(r'\*\*|\*', '', s)
-    return s.encode('cp1252', 'ignore').decode('cp1252').strip()
+IST_TZ = ZoneInfo("Asia/Kolkata")
 
 
-def _resolve_asset(rel_path):
-    """Finds asset whether app is run from repo root or stock_analysis/ subfolder."""
-    if os.path.exists(rel_path):
-        return rel_path
-    parent_rel = os.path.join("..", rel_path)
-    if os.path.exists(parent_rel):
-        return parent_rel
-    return None
+def _get_letterhead_config() -> dict:
+    """Retrieve header/footer details directly from st.secrets."""
+    header = st.secrets["header"]
+    footer = st.secrets["footer"]
+
+    username = header["username"]
+    phone = header["phone"]
+    footer_location = footer["location"]
+
+    return {
+        "header_company": header["company_name"],
+        "header_tagline": header["tagline"],
+        "founder_name": header["founder_name"],
+        "founder_title": header["founder_title"],
+        "header_address": header["address"],
+        "username": username,
+        "phone": phone,
+        "qr_label": header["qr_label"],
+        "footer_company": footer["company_name"],
+        "footer_founder": footer["founder_name"],
+        "footer_services": footer["services"],
+        "footer_contact": f"{username} | {phone} | {footer_location}",
+    }
 
 
-def _current_ist_timestamp():
-    """Formats current IST timestamp identically to '04 Dec 2026, 04:44 PM IST'."""
-    return datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST")
+def _register_unicode_fonts() -> tuple[str, str]:
+    """Locate and register DejaVuSans on Linux (Streamlit Cloud) or Windows/Mac."""
+    candidate_dirs = [
+        "/usr/share/fonts/truetype/dejavu",           # Debian/Ubuntu (Streamlit Cloud)
+        "/usr/share/fonts/dejavu",                    # Fedora/RHEL
+        "C:/Windows/Fonts",                           # Windows fallback
+        "/Library/Fonts",                             # macOS fallback
+    ]
+
+    for font_dir in candidate_dirs:
+        regular_path = os.path.join(font_dir, "DejaVuSans.ttf")
+        bold_path = os.path.join(font_dir, "DejaVuSans-Bold.ttf")
+        if os.path.exists(regular_path) and os.path.exists(bold_path):
+            pdfmetrics.registerFont(TTFont("DejaVuSans", regular_path))
+            pdfmetrics.registerFont(TTFont("DejaVuSans-Bold", bold_path))
+            pdfmetrics.registerFontFamily(
+                "DejaVuSans",
+                normal="DejaVuSans",
+                bold="DejaVuSans-Bold",
+            )
+            return "DejaVuSans", "DejaVuSans-Bold"
+
+    return "Helvetica", "Helvetica-Bold"
 
 
-class _LetterheadCanvasBlock(Flowable):
-    """Matches the exact TANAKALA AI SOLUTIONS Page 1 letterhead from your Nifty50 PDF."""
-    def __init__(self, hdr, width=540, height=70):
+REGULAR_FONT, BOLD_FONT = _register_unicode_fonts()
+
+# Resolve project root directory (one level up from stock_analysis/)
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LOGO_PATH = os.path.join(ROOT_DIR, "assets", "logo.png")
+QR_PATH = os.path.join(ROOT_DIR, "assets", "qr.png")
+
+
+def _get_cropped_logo(logo_path: str) -> ImageReader | None:
+    """Auto-trim surrounding whitespace so the 'T' mark fills the full header height."""
+    if not os.path.exists(logo_path):
+        return None
+    img = Image.open(logo_path).convert("RGBA")
+    bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
+    diff = ImageChops.difference(img.convert("RGB"), bg.convert("RGB"))
+    bbox = diff.getbbox()
+    if bbox:
+        img = img.crop(bbox)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return ImageReader(buf)
+
+
+CROPPED_LOGO = _get_cropped_logo(LOGO_PATH)
+
+
+def _clean_text(text) -> str:
+    """Strip markdown markers while preserving Unicode symbols."""
+    s = re.sub(r"\*\*|\*", "", str(text))
+    if REGULAR_FONT == "Helvetica":
+        s = s.replace("₹", "INR ").replace("—", "-").replace("–", "-")
+        return s.encode("cp1252", "ignore").decode("cp1252").strip()
+    return s.strip()
+
+
+class _Page1LetterheadBlock(Flowable):
+    """Draws the Page 1 TANAKALA AI SOLUTIONS letterhead using your Nifty50 layout & cropped logo."""
+    def __init__(self, cfg: dict, generated_at_ist: str, width: float = 540, height: float = 66):
         super().__init__()
-        self.hdr = hdr
+        self.cfg = cfg
+        self.generated_at_ist = generated_at_ist
         self.width = width
         self.height = height
-
-    def _draw_pin_icon(self, c, x, y):
-        c.saveState()
-        c.setFillColor(colors.HexColor('#0f2537'))
-        c.circle(x + 3.2, y + 5.0, 2.6, stroke=0, fill=1)
-        p = c.beginPath()
-        p.moveTo(x + 0.8, y + 4.0)
-        p.lineTo(x + 3.2, y + 0.2)
-        p.lineTo(x + 5.6, y + 4.0)
-        p.close()
-        c.drawPath(p, stroke=0, fill=1)
-        c.setFillColor(colors.white)
-        c.circle(x + 3.2, y + 5.0, 1.0, stroke=0, fill=1)
-        c.restoreState()
-
-    def _draw_mail_icon(self, c, x, y):
-        c.saveState()
-        c.setFillColor(colors.HexColor('#0f2537'))
-        c.roundRect(x, y + 0.8, 7.8, 5.4, 0.8, stroke=0, fill=1)
-        c.setStrokeColor(colors.white)
-        c.setLineWidth(0.75)
-        p = c.beginPath()
-        p.moveTo(x + 0.5, y + 5.8)
-        p.lineTo(x + 3.9, y + 3.2)
-        p.lineTo(x + 7.3, y + 5.8)
-        c.drawPath(p, stroke=1, fill=0)
-        c.restoreState()
-
-    def _draw_phone_icon(self, c, x, y):
-        c.saveState()
-        c.setFillColor(colors.HexColor('#0f2537'))
-        c.circle(x + 3.9, y + 3.6, 3.7, stroke=0, fill=1)
-        c.setStrokeColor(colors.white)
-        c.setLineWidth(1.0)
-        c.arc(x + 1.9, y + 1.6, x + 5.9, y + 5.6, 110, 140)
-        c.restoreState()
 
     def draw(self):
         c = self.canv
         c.saveState()
 
-        logo_path = _resolve_asset(os.path.join("assets", "logo.png"))
-        qr_path = _resolve_asset(os.path.join("assets", "qr.png"))
-
         left_x = 0
-        if logo_path:
-            # Draw logo directly without extra outer box (logo.png already contains its own border)
+        top_y = 50
+        text_start_x = left_x
+
+        if CROPPED_LOGO is not None:
+            logo_height = 46
+            orig_w, orig_h = CROPPED_LOGO.getSize()
+            logo_width = logo_height * (orig_w / orig_h)
             c.drawImage(
-                logo_path,
-                0,
+                CROPPED_LOGO,
+                left_x,
                 12,
-                width=54,
-                height=54,
+                width=logo_width,
+                height=logo_height,
                 preserveAspectRatio=True,
-                mask='auto',
+                mask="auto",
             )
-            left_x = 64
+            text_start_x = left_x + logo_width + 10
 
-        # Left Block: Company Name, Tagline, Founder | Title, Pin + Address
-        c.setFont('Helvetica-Bold', 15.5)
-        c.setFillColor(colors.HexColor('#0f2537'))
-        c.drawString(left_x, 53, _clean_text(self.hdr['company_name']))
+        # Left Block: Company, Tagline, Founder | Title, Address
+        c.setFont(BOLD_FONT, 14)
+        c.setFillColor(colors.HexColor("#1A2B4C"))
+        c.drawString(text_start_x, top_y, _clean_text(self.cfg["header_company"]))
 
-        c.setFont('Helvetica', 8.8)
-        c.setFillColor(colors.HexColor('#334155'))
-        c.drawString(left_x, 41, _clean_text(self.hdr['tagline']))
+        c.setFont(REGULAR_FONT, 8.5)
+        c.setFillColor(colors.HexColor("#4A5568"))
+        c.drawString(text_start_x, top_y - 12.5, _clean_text(self.cfg["header_tagline"]))
 
-        founder_str = _clean_text(self.hdr['founder_name'])
-        title_str = f" | {_clean_text(self.hdr['founder_title'])}"
-        c.setFont('Helvetica-Bold', 8.2)
-        c.setFillColor(colors.HexColor('#0f2537'))
-        c.drawString(left_x, 29, founder_str)
-        fw = c.stringWidth(founder_str, 'Helvetica-Bold', 8.2)
-        c.setFont('Helvetica-Oblique', 8.2)
-        c.setFillColor(colors.HexColor('#475569'))
-        c.drawString(left_x + fw, 29, title_str)
+        founder_line = f"{self.cfg['founder_name']} | {self.cfg['founder_title']}"
+        c.setFont(BOLD_FONT, 8)
+        c.setFillColor(colors.HexColor("#1A2B4C"))
+        c.drawString(text_start_x, top_y - 24, _clean_text(founder_line))
 
-        self._draw_pin_icon(c, left_x, 16.5)
-        c.setFont('Helvetica', 8.2)
-        c.setFillColor(colors.HexColor('#475569'))
-        c.drawString(left_x + 10, 17.5, _clean_text(self.hdr['address']))
+        c.setFont(REGULAR_FONT, 8)
+        c.setFillColor(colors.HexColor("#4A5568"))
+        c.drawString(text_start_x, top_y - 35.5, _clean_text(self.cfg["header_address"]))
 
-        # Right Block: QR Code + Contact Info
+        # Right Block: QR Code + Email, Phone, IST Timestamp
         right_edge = self.width
-        if qr_path:
-            qr_size = 46
+        if os.path.exists(QR_PATH):
+            qr_size = 44
             qr_x = self.width - qr_size
-            c.drawImage(qr_path, qr_x, 19, width=qr_size, height=qr_size, preserveAspectRatio=True, mask='auto')
-            c.setFont('Helvetica', 6.0)
-            c.setFillColor(colors.HexColor('#334155'))
-            c.drawCentredString(qr_x + (qr_size / 2.0), 11.5, _clean_text(self.hdr['qr_label']))
+            c.drawImage(QR_PATH, qr_x, 17, width=qr_size, height=qr_size, preserveAspectRatio=True, mask="auto")
+            c.setFont(REGULAR_FONT, 5.8)
+            c.setFillColor(colors.HexColor("#4A5568"))
+            c.drawCentredString(qr_x + (qr_size / 2.0), 10, _clean_text(self.cfg["qr_label"]))
             right_edge = qr_x - 10
 
-        email_str = _clean_text(self.hdr['username'])
-        c.setFont('Helvetica', 8.0)
-        c.setFillColor(colors.HexColor('#0f2537'))
-        ew = c.stringWidth(email_str, 'Helvetica', 8.0)
-        c.drawRightString(right_edge, 53, email_str)
-        self._draw_mail_icon(c, right_edge - ew - 11, 52)
+        c.setFont(REGULAR_FONT, 8.2)
+        c.setFillColor(colors.HexColor("#333333"))
+        c.drawRightString(right_edge, top_y, f"Email: {_clean_text(self.cfg['username'])}")
+        c.drawRightString(right_edge, top_y - 12.5, f"Phone: {_clean_text(self.cfg['phone'])}")
 
-        phone_str = _clean_text(self.hdr['phone'])
-        pw = c.stringWidth(phone_str, 'Helvetica', 8.0)
-        c.drawRightString(right_edge, 41.5, phone_str)
-        self._draw_phone_icon(c, right_edge - pw - 11, 40.5)
+        c.setFont(REGULAR_FONT, 7.5)
+        c.setFillColor(colors.HexColor("#4A5568"))
+        c.drawRightString(right_edge, top_y - 25, f"Generated: {self.generated_at_ist}")
 
-        gen_str = f"Generated: {_current_ist_timestamp()}"
-        c.setFont('Helvetica', 7.8)
-        c.setFillColor(colors.HexColor('#475569'))
-        c.drawRightString(right_edge, 30, _clean_text(gen_str))
-
-        # Solid Dark-Navy Bottom Divider Line matching nifty*.pdf
-        c.setStrokeColor(colors.HexColor('#0f2537'))
-        c.setLineWidth(1.4)
-        c.line(0, 3, self.width, 3)
+        # Header Divider Line
+        c.setStrokeColor(colors.HexColor("#1A2B4C"))
+        c.setLineWidth(1.2)
+        c.line(0, 4, self.width, 4)
 
         c.restoreState()
 
 
-def _make_page_decorator(hdr, ftr):
-    """Draws running header on Pages 2+ and branded footer on every page."""
+def _make_letterhead_callback(cfg: dict):
+    """Return a page callback drawing running header on Pages 2+ and branded footer on all pages."""
     def _draw_header_footer(canvas, doc):
         canvas.saveState()
-        w, h = letter
+        page_width, page_height = portrait(letter)
+        left_x = doc.leftMargin
+        right_x = page_width - doc.rightMargin
 
         # Running Header on Pages 2+
         if doc.page > 1:
-            canvas.setFont('Helvetica-Bold', 8.5)
-            canvas.setFillColor(colors.HexColor('#0f2537'))
-            canvas.drawString(36, h - 26, _clean_text(hdr['company_name']))
-            canvas.setStrokeColor(colors.HexColor('#cbd5e1'))
-            canvas.setLineWidth(0.75)
-            canvas.line(36, h - 31, w - 36, h - 31)
+            canvas.setFont(BOLD_FONT, 8.5)
+            canvas.setFillColor(colors.HexColor("#1A2B4C"))
+            canvas.drawString(left_x, page_height - 26, _clean_text(cfg["header_company"]))
+            canvas.setStrokeColor(colors.HexColor("#CBD5E0"))
+            canvas.setLineWidth(0.8)
+            canvas.line(left_x, page_height - 31, right_x, page_height - 31)
 
         # Running Footer on All Pages
-        footer_y = 40
-        canvas.setStrokeColor(colors.HexColor('#cbd5e1'))
-        canvas.setLineWidth(0.75)
-        canvas.line(36, footer_y + 11, w - 36, footer_y + 11)
+        bottom_y = 38
+        canvas.setStrokeColor(colors.HexColor("#CBD5E0"))
+        canvas.setLineWidth(0.8)
+        canvas.line(left_x, bottom_y + 18, right_x, bottom_y + 18)
 
-        canvas.setFont('Helvetica-Bold', 8.2)
-        canvas.setFillColor(colors.HexColor('#0f2537'))
-        canvas.drawString(36, footer_y, _clean_text(f"{ftr['company_name']} - {ftr['founder_name']}"))
+        canvas.setFont(BOLD_FONT, 8)
+        canvas.setFillColor(colors.HexColor("#1A2B4C"))
+        canvas.drawString(
+            left_x,
+            bottom_y + 7,
+            _clean_text(f"{cfg['footer_company']} — {cfg['footer_founder']}"),
+        )
 
-        canvas.setFont('Helvetica', 7.6)
-        canvas.setFillColor(colors.HexColor('#334155'))
-        canvas.drawString(36, footer_y - 10.5, _clean_text(ftr['services']))
+        canvas.setFont(REGULAR_FONT, 7.5)
+        canvas.setFillColor(colors.HexColor("#4A5568"))
+        canvas.drawString(left_x, bottom_y - 4, _clean_text(cfg["footer_services"]))
+        canvas.drawString(left_x, bottom_y - 14, _clean_text(cfg["footer_contact"]))
 
-        contact_line = f"{hdr['username']} | {hdr['phone']} | {ftr['location']}"
-        canvas.drawString(36, footer_y - 21, _clean_text(contact_line))
-
-        canvas.setFont('Helvetica', 8.2)
-        canvas.setFillColor(colors.HexColor('#334155'))
-        canvas.drawRightString(w - 36, footer_y - 10.5, f"Page {doc.page}")
+        # Page Number on Bottom Right
+        canvas.setFont(REGULAR_FONT, 8)
+        canvas.drawRightString(right_x, bottom_y - 4, f"Page {doc.page}")
 
         canvas.restoreState()
 
     return _draw_header_footer
 
 
-def build_branded_pdf(story_elements, generated_time="", pagesize=letter):
-    """Wraps any ReportLab story with st.secrets['header'] and st.secrets['footer']."""
-    hdr = st.secrets["header"]
-    ftr = st.secrets["footer"]
-    buf = BytesIO()
+def build_branded_pdf(story_elements, generated_time: str = "", pagesize=letter) -> bytes:
+    """Wrap any ReportLab story with the TANAKALA AI SOLUTIONS letterhead and footer."""
+    cfg = _get_letterhead_config()
+    now_ist = datetime.now(IST_TZ)
+    generated_at_ist = now_ist.strftime("%d %b %Y, %I:%M %p IST")
 
+    buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf,
-        pagesize=pagesize,
+        pagesize=portrait(pagesize),
         rightMargin=36,
         leftMargin=36,
         topMargin=32,
-        bottomMargin=58,
+        bottomMargin=62,
     )
 
     full_story = [
-        _LetterheadCanvasBlock(hdr, width=540, height=70),
+        _Page1LetterheadBlock(cfg, generated_at_ist=generated_at_ist, width=540, height=66),
         Spacer(1, 10),
     ] + list(story_elements)
 
-    decorator = _make_page_decorator(hdr, ftr)
+    decorator = _make_letterhead_callback(cfg)
     doc.build(full_story, onFirstPage=decorator, onLaterPages=decorator)
     buf.seek(0)
     return buf.getvalue()
