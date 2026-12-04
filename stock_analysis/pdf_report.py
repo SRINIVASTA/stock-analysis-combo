@@ -44,7 +44,7 @@ def _get_groq_api_key() -> str | None:
 
 @lru_cache(maxsize=64)
 def _translate_bulk_cached(joined_text: str, lang_code: str) -> tuple[str, ...]:
-    """Translates all report strings in a SINGLE fast Groq JSON call."""
+    """Translates all report strings in a SINGLE fast Groq call using openai/gpt-oss-120b."""
     items = joined_text.split("\n|||\n")
     target_lang = LANG_NAMES.get(lang_code, lang_code)
     api_key = _get_groq_api_key()
@@ -57,26 +57,29 @@ def _translate_bulk_cached(joined_text: str, lang_code: str) -> tuple[str, ...]:
     prompt = (
         f"Translate all values in this JSON object from English to natural financial {target_lang}. "
         "Keep all numbers, currency codes (INR, USD), dates, percentages, and stock symbols (SMA, RSI, MACD, EPS, ROE, P/E) accurate. "
-        "Return ONLY valid JSON with the exact same string keys.\n\n"
+        "Output ONLY a valid JSON object with the exact same string keys and no extra commentary.\n\n"
         f"{json.dumps(payload, ensure_ascii=False)}"
     )
 
-    last_err = None
-    for model_id in ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.1-8b-instant"):
+    errors = []
+    for model_id in ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"):
         try:
             resp = client.chat.completions.create(
                 model=model_id,
                 messages=[{"role": "user", "content": prompt}],
-                response_format={"type": "json_object"},
-                temperature=0.1,
             )
-            translated_map = json.loads(resp.choices[0].message.content)
+            raw_content = resp.choices[0].message.content.strip()
+            start_idx = raw_content.find("{")
+            end_idx = raw_content.rfind("}")
+            if start_idx != -1 and end_idx != -1:
+                raw_content = raw_content[start_idx : end_idx + 1]
+            translated_map = json.loads(raw_content)
             return tuple(str(translated_map.get(str(i), items[i])).strip() for i in range(len(items)))
         except Exception as e:
-            last_err = e
+            errors.append(f"{model_id}: {e}")
             continue
 
-    st.error(f"❌ Groq translation failed ({lang_code}): {last_err}")
+    st.error(f"❌ Groq translation failed ({lang_code}): {' | '.join(errors)}")
     return tuple(items)
 
 def _fmt_shares(num, is_inr=False):
