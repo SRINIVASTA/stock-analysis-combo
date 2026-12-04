@@ -272,6 +272,11 @@ def generate_stock_pdf_bytes(
     styles = getSampleStyleSheet()
     story = []
 
+    story.append(Paragraph(
+        "<font size='9' color='#1f4e78'><b>QUANTITATIVE STOCK FACT SHEET</b></font>",
+        styles['Normal']
+    ))
+    story.append(Spacer(1, 2))
     story.append(Paragraph(f"<b>SRINIVASTA Stock Research Report: {_clean_text(long_name)} ({symbol})</b>", styles['Title']))
     story.append(Paragraph(f"Timeframe: <b>{period_label}</b> | {_clean_text(formatted_time)}", styles['Normal']))
     story.append(Spacer(1, 10))
