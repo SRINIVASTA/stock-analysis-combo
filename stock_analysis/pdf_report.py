@@ -26,10 +26,12 @@ LANG_NAMES = {
 
 
 def _clean_text(text):
-    """Replaces non-Latin1 currency glyphs with readable ASCII equivalents and preserves Unicode scripts."""
+    """Replaces currency glyphs, dashes, and strips markdown/emojis."""
     s = str(text)
     s = s.replace('₹', 'INR ').replace('€', 'EUR ').replace('£', 'GBP ').replace('¥', 'JPY ')
+    s = s.replace('–', '-').replace('—', '-')
     s = re.sub(r'\*\*|\*', '', s)
+    s = "".join(ch for ch in s if ord(ch) <= 0xFFFF)
     return s.strip()
 
 def _get_groq_api_key() -> str | None:
