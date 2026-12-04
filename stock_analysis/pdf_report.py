@@ -32,14 +32,24 @@ def _clean_text(text):
     s = re.sub(r'\*\*|\*', '', s)
     return s.strip()
 
+def _get_groq_api_key() -> str | None:
+    """Finds GROQ_API_KEY whether placed at root or inside a section in st.secrets."""
+    if "GROQ_API_KEY" in st.secrets:
+        return st.secrets["GROQ_API_KEY"]
+    for section in st.secrets.values():
+        if isinstance(section, dict) and "GROQ_API_KEY" in section:
+            return section["GROQ_API_KEY"]
+    return os.getenv("GROQ_API_KEY")
+
 
 @lru_cache(maxsize=64)
 def _translate_bulk_cached(joined_text: str, lang_code: str) -> tuple[str, ...]:
     """Translates all report strings in a SINGLE fast Groq JSON call."""
     items = joined_text.split("\n|||\n")
     target_lang = LANG_NAMES.get(lang_code, lang_code)
-    api_key = st.secrets.get("GROQ_API_KEY") or os.getenv("GROQ_API_KEY")
+    api_key = _get_groq_api_key()
     if not api_key:
+        st.warning("⚠️ GROQ_API_KEY not found in Streamlit Secrets. Generating English PDF.")
         return tuple(items)
 
     try:
@@ -60,7 +70,7 @@ def _translate_bulk_cached(joined_text: str, lang_code: str) -> tuple[str, ...]:
         translated_map = json.loads(resp.choices[0].message.content)
         return tuple(str(translated_map.get(str(i), items[i])).strip() for i in range(len(items)))
     except Exception as e:
-        print(f"[Groq Translation Error ({lang_code})]: {e}")
+        st.error(f"❌ Groq translation failed ({lang_code}): {e}")
         return tuple(items)
 
 
