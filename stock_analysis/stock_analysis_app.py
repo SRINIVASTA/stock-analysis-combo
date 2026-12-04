@@ -558,6 +558,15 @@ def main():
             selected_lang = st.selectbox("🌐 PDF Language", list(LANGUAGES.keys()), key="pdf_lang_select")
             lang_code = LANGUAGES[selected_lang]
 
+            # 👇👇👇 ADD THESE 6 LINES TO SEE THE EXACT ERROR ON SCREEN 👇👇👇
+            if lang_code != "en":
+                try:
+                    from deep_translator import GoogleTranslator
+                    test_tr = GoogleTranslator(source="en", target=lang_code).translate("Stock Report")
+                    st.caption(f"✅ Translator active: {test_tr}")
+                except Exception as tr_err:
+                    st.error(f"❌ Translation failed: {tr_err}")
+
             pdf_bytes = generate_stock_pdf_bytes(
                 symbol, long_name, period, period_label, formatted_time,
                 currency_symbol, major_symbol, current_price, market_cap,
