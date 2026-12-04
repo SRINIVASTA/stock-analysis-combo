@@ -73,6 +73,42 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOGO_PATH = os.path.join(ROOT_DIR, "assets", "logo.png")
 QR_PATH = os.path.join(ROOT_DIR, "assets", "qr.png")
 
+REGULAR_FONT, BOLD_FONT = _register_unicode_fonts()
+
+# Resolve project root directory (one level up from stock_analysis/)
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LOGO_PATH = os.path.join(ROOT_DIR, "assets", "logo.png")
+QR_PATH = os.path.join(ROOT_DIR, "assets", "qr.png")
+
+# 👇👇👇 PASTE YOUR NEW CODE RIGHT HERE 👇👇👇
+FONTS_DIR = os.path.join(ROOT_DIR, "assets", "fonts")
+
+LANGUAGE_FONTS = {
+    "en": ("DejaVuSans", "DejaVuSans-Bold", None, None),
+    "hi": ("NotoDevanagari", "NotoDevanagari-Bold", "NotoSansDevanagari-Regular.ttf", "NotoSansDevanagari-Bold.ttf"),
+    "te": ("NotoTelugu", "NotoTelugu-Bold", "NotoSansTelugu-Regular.ttf", "NotoSansTelugu-Bold.ttf"),
+}
+
+def get_fonts_for_language(lang_code: str) -> tuple[str, str]:
+    """Register and return (regular_font, bold_font) for the chosen language."""
+    if lang_code not in LANGUAGE_FONTS or lang_code == "en":
+        return REGULAR_FONT, BOLD_FONT
+
+    reg_name, bold_name, reg_file, bold_file = LANGUAGE_FONTS[lang_code]
+    if reg_name not in pdfmetrics.getRegisteredFontNames():
+        reg_path = os.path.join(FONTS_DIR, reg_file)
+        bold_path = os.path.join(FONTS_DIR, bold_file)
+        if os.path.exists(reg_path) and os.path.exists(bold_path):
+            pdfmetrics.registerFont(TTFont(reg_name, reg_path))
+            pdfmetrics.registerFont(TTFont(bold_name, bold_path))
+            pdfmetrics.registerFontFamily(reg_name, normal=reg_name, bold=bold_name)
+        else:
+            return REGULAR_FONT, BOLD_FONT
+    return reg_name, bold_name
+# 👆👆👆 END OF NEW CODE 👆👆👆
+
+
+
 
 def _get_cropped_logo(logo_path: str) -> ImageReader | None:
     """Auto-trim transparent and white borders so the T-logo fills 100% of its box."""
