@@ -1,6 +1,8 @@
 import os
 import re
 from io import BytesIO
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import streamlit as st
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage
@@ -26,8 +28,15 @@ def _resolve_asset(rel_path):
     return None
 
 
-def _build_letterhead_table(hdr, generated_time, styles):
-    """Matches the exact TANAKALA AI SOLUTIONS Page 1 letterhead design."""
+def _current_ist_timestamp():
+    """Formats current IST timestamp identically to '04 Dec 2026, 04:44 PM IST'."""
+    return datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST")
+
+
+def _build_letterhead_table(hdr, styles):
+    """Builds the exact edge-aligned TANAKALA AI SOLUTIONS Page 1 letterhead."""
+    gen_str = _current_ist_timestamp()
+
     left_html = (
         f"<font size='13.5' color='#0f2537'><b>{_clean_text(hdr['company_name'])}</b></font><br/>"
         f"<font size='8.5' color='#334155'>{_clean_text(hdr['tagline'])}</font><br/>"
@@ -39,23 +48,26 @@ def _build_letterhead_table(hdr, generated_time, styles):
         f"<para align='right'>"
         f"<font size='8' color='#0f2537'>{_clean_text(hdr['username'])}</font><br/>"
         f"<font size='8' color='#0f2537'>{_clean_text(hdr['phone'])}</font><br/>"
-        f"<font size='7.5' color='#475569'>Generated: {_clean_text(generated_time)}</font>"
+        f"<font size='7.5' color='#475569'>Generated: {_clean_text(gen_str)}</font>"
         f"</para>"
     )
 
     logo_path = _resolve_asset(os.path.join("assets", "logo.png"))
     qr_path = _resolve_asset(os.path.join("assets", "qr.png"))
 
+    # Total usable page width = 612 - 36 - 36 = 540pt
     row = []
     widths = []
 
     if logo_path:
-        row.append(RLImage(logo_path, width=48, height=48))
+        row.append(RLImage(logo_path, width=50, height=50))
         widths.append(56)
 
-    text_w = 540 - (56 if logo_path else 0) - (60 if qr_path else 0)
-    left_w = int(text_w * 0.62)
-    right_w = text_w - left_w
+    qr_w = 56 if qr_path else 0
+    logo_w = 56 if logo_path else 0
+    rem_w = 540 - logo_w - qr_w
+    left_w = int(rem_w * 0.60)
+    right_w = rem_w - left_w
 
     row.extend([Paragraph(left_html, styles['Normal']), Paragraph(right_html, styles['Normal'])])
     widths.extend([left_w, right_w])
@@ -69,16 +81,23 @@ def _build_letterhead_table(hdr, generated_time, styles):
             ),
         ]
         row.append(qr_cell)
-        widths.append(60)
+        widths.append(qr_w)
 
     lh_tbl = Table([row], colWidths=widths)
-    lh_tbl.setStyle(TableStyle([
+    style_cmds = [
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('LEFTPADDING', (0, 0), (-1, -1), 2),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 2),
+        ('TOPPADDING', (0, 0), (-1, -1), 0),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
+        ('LEFTPADDING', (0, 0), (-1, -1), 3),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 3),
+        ('LEFTPADDING', (0, 0), (0, -1), 0),     # Flush left edge
+        ('RIGHTPADDING', (-1, 0), (-1, -1), 0),   # Flush right edge
         ('LINEBELOW', (0, 0), (-1, -1), 0.8, colors.HexColor('#cbd5e1')),
-    ]))
+    ]
+    if qr_path:
+        style_cmds.append(('ALIGN', (-1, 0), (-1, -1), 'RIGHT'))
+
+    lh_tbl.setStyle(TableStyle(style_cmds))
     return lh_tbl
 
 
@@ -140,7 +159,7 @@ def build_branded_pdf(story_elements, generated_time="", pagesize=letter):
     )
 
     full_story = [
-        _build_letterhead_table(hdr, generated_time, styles),
+        _build_letterhead_table(hdr, styles),
         Spacer(1, 10),
     ] + list(story_elements)
 
