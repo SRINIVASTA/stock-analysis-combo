@@ -42,7 +42,7 @@ def _current_ist_timestamp():
 
 class _LetterheadCanvasBlock(Flowable):
     """Matches the exact TANAKALA AI SOLUTIONS Page 1 letterhead from your Nifty50 PDF."""
-    def __init__(self, hdr, width=540, height=68):
+    def __init__(self, hdr, width=540, height=70):
         super().__init__()
         self.hdr = hdr
         self.width = width
@@ -93,64 +93,78 @@ class _LetterheadCanvasBlock(Flowable):
 
         left_x = 0
         if logo_path:
-            c.drawImage(logo_path, 0, 12, width=52, height=52, preserveAspectRatio=True, mask='auto')
-            left_x = 60
+            box_size = 54
+            box_y = 12
+            # Draw crisp dark-navy rounded border around T-logo matching nifty*.pdf
+            c.setStrokeColor(colors.HexColor('#0f2537'))
+            c.setLineWidth(0.85)
+            c.roundRect(0.4, box_y, box_size, box_size, 3, stroke=1, fill=0)
+            c.drawImage(
+                logo_path,
+                3.4,
+                box_y + 3,
+                width=box_size - 6,
+                height=box_size - 6,
+                preserveAspectRatio=True,
+                mask='auto',
+            )
+            left_x = 64
 
-        # Left Block
+        # Left Block: Company Name, Tagline, Founder | Title, Pin + Address
         c.setFont('Helvetica-Bold', 15.5)
         c.setFillColor(colors.HexColor('#0f2537'))
-        c.drawString(left_x, 51, _clean_text(self.hdr['company_name']))
+        c.drawString(left_x, 53, _clean_text(self.hdr['company_name']))
 
         c.setFont('Helvetica', 8.8)
         c.setFillColor(colors.HexColor('#334155'))
-        c.drawString(left_x, 39, _clean_text(self.hdr['tagline']))
+        c.drawString(left_x, 41, _clean_text(self.hdr['tagline']))
 
         founder_str = _clean_text(self.hdr['founder_name'])
         title_str = f" | {_clean_text(self.hdr['founder_title'])}"
         c.setFont('Helvetica-Bold', 8.2)
         c.setFillColor(colors.HexColor('#0f2537'))
-        c.drawString(left_x, 27.5, founder_str)
+        c.drawString(left_x, 29, founder_str)
         fw = c.stringWidth(founder_str, 'Helvetica-Bold', 8.2)
         c.setFont('Helvetica-Oblique', 8.2)
         c.setFillColor(colors.HexColor('#475569'))
-        c.drawString(left_x + fw, 27.5, title_str)
+        c.drawString(left_x + fw, 29, title_str)
 
-        self._draw_pin_icon(c, left_x, 15)
+        self._draw_pin_icon(c, left_x, 16.5)
         c.setFont('Helvetica', 8.2)
         c.setFillColor(colors.HexColor('#475569'))
-        c.drawString(left_x + 10, 16, _clean_text(self.hdr['address']))
+        c.drawString(left_x + 10, 17.5, _clean_text(self.hdr['address']))
 
         # Right Block: QR Code + Contact Info
         right_edge = self.width
         if qr_path:
             qr_size = 46
             qr_x = self.width - qr_size
-            c.drawImage(qr_path, qr_x, 17, width=qr_size, height=qr_size, preserveAspectRatio=True, mask='auto')
+            c.drawImage(qr_path, qr_x, 19, width=qr_size, height=qr_size, preserveAspectRatio=True, mask='auto')
             c.setFont('Helvetica', 6.0)
             c.setFillColor(colors.HexColor('#334155'))
-            c.drawCentredString(qr_x + (qr_size / 2.0), 10, _clean_text(self.hdr['qr_label']))
+            c.drawCentredString(qr_x + (qr_size / 2.0), 11.5, _clean_text(self.hdr['qr_label']))
             right_edge = qr_x - 10
 
         email_str = _clean_text(self.hdr['username'])
         c.setFont('Helvetica', 8.0)
         c.setFillColor(colors.HexColor('#0f2537'))
         ew = c.stringWidth(email_str, 'Helvetica', 8.0)
-        c.drawRightString(right_edge, 51, email_str)
-        self._draw_mail_icon(c, right_edge - ew - 11, 50)
+        c.drawRightString(right_edge, 53, email_str)
+        self._draw_mail_icon(c, right_edge - ew - 11, 52)
 
         phone_str = _clean_text(self.hdr['phone'])
         pw = c.stringWidth(phone_str, 'Helvetica', 8.0)
-        c.drawRightString(right_edge, 40, phone_str)
-        self._draw_phone_icon(c, right_edge - pw - 11, 39)
+        c.drawRightString(right_edge, 41.5, phone_str)
+        self._draw_phone_icon(c, right_edge - pw - 11, 40.5)
 
         gen_str = f"Generated: {_current_ist_timestamp()}"
         c.setFont('Helvetica', 7.8)
         c.setFillColor(colors.HexColor('#475569'))
-        c.drawRightString(right_edge, 29, _clean_text(gen_str))
+        c.drawRightString(right_edge, 30, _clean_text(gen_str))
 
-        # Bottom Divider Line
-        c.setStrokeColor(colors.HexColor('#cbd5e1'))
-        c.setLineWidth(0.75)
+        # Solid Dark-Navy Bottom Divider Line matching nifty*.pdf
+        c.setStrokeColor(colors.HexColor('#0f2537'))
+        c.setLineWidth(1.4)
         c.line(0, 3, self.width, 3)
 
         c.restoreState()
@@ -168,13 +182,13 @@ def _make_page_decorator(hdr, ftr):
             canvas.setFillColor(colors.HexColor('#0f2537'))
             canvas.drawString(36, h - 26, _clean_text(hdr['company_name']))
             canvas.setStrokeColor(colors.HexColor('#cbd5e1'))
-            canvas.setLineWidth(0.6)
+            canvas.setLineWidth(0.75)
             canvas.line(36, h - 31, w - 36, h - 31)
 
         # Running Footer on All Pages
         footer_y = 40
         canvas.setStrokeColor(colors.HexColor('#cbd5e1'))
-        canvas.setLineWidth(0.6)
+        canvas.setLineWidth(0.75)
         canvas.line(36, footer_y + 11, w - 36, footer_y + 11)
 
         canvas.setFont('Helvetica-Bold', 8.2)
@@ -213,7 +227,7 @@ def build_branded_pdf(story_elements, generated_time="", pagesize=letter):
     )
 
     full_story = [
-        _LetterheadCanvasBlock(hdr, width=540, height=68),
+        _LetterheadCanvasBlock(hdr, width=540, height=70),
         Spacer(1, 10),
     ] + list(story_elements)
 
