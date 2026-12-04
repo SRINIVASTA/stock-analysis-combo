@@ -27,18 +27,18 @@ def _resolve_asset(rel_path):
 
 
 def _build_letterhead_table(hdr, generated_time, styles):
-    """Builds the Page 1 letterhead with logo, details, and QR code from st.secrets['header']."""
+    """Matches the exact TANAKALA AI SOLUTIONS Page 1 letterhead design."""
     left_html = (
-        f"<font size='13' color='#0f2537'><b>{_clean_text(hdr['company_name'])}</b></font><br/>"
+        f"<font size='13.5' color='#0f2537'><b>{_clean_text(hdr['company_name'])}</b></font><br/>"
         f"<font size='8.5' color='#334155'>{_clean_text(hdr['tagline'])}</font><br/>"
         f"<font size='8' color='#0f2537'><b>{_clean_text(hdr['founder_name'])}</b> | "
-        f"<i>{_clean_text(hdr['founder_title'])}</i></font><br/>"
+        f"<font color='#475569'><i>{_clean_text(hdr['founder_title'])}</i></font></font><br/>"
         f"<font size='8' color='#475569'>{_clean_text(hdr['address'])}</font>"
     )
     right_html = (
         f"<para align='right'>"
-        f"<font size='8' color='#0f2537'><b>Email:</b> {_clean_text(hdr['username'])}</font><br/>"
-        f"<font size='8' color='#0f2537'><b>Phone:</b> {_clean_text(hdr['phone'])}</font><br/>"
+        f"<font size='8' color='#0f2537'>{_clean_text(hdr['username'])}</font><br/>"
+        f"<font size='8' color='#0f2537'>{_clean_text(hdr['phone'])}</font><br/>"
         f"<font size='7.5' color='#475569'>Generated: {_clean_text(generated_time)}</font>"
         f"</para>"
     )
@@ -50,11 +50,11 @@ def _build_letterhead_table(hdr, generated_time, styles):
     widths = []
 
     if logo_path:
-        row.append(RLImage(logo_path, width=46, height=46))
-        widths.append(54)
+        row.append(RLImage(logo_path, width=48, height=48))
+        widths.append(56)
 
-    text_w = 540 - (54 if logo_path else 0) - (62 if qr_path else 0)
-    left_w = int(text_w * 0.60)
+    text_w = 540 - (56 if logo_path else 0) - (60 if qr_path else 0)
+    left_w = int(text_w * 0.62)
     right_w = text_w - left_w
 
     row.extend([Paragraph(left_html, styles['Normal']), Paragraph(right_html, styles['Normal'])])
@@ -69,15 +69,15 @@ def _build_letterhead_table(hdr, generated_time, styles):
             ),
         ]
         row.append(qr_cell)
-        widths.append(62)
+        widths.append(60)
 
     lh_tbl = Table([row], colWidths=widths)
     lh_tbl.setStyle(TableStyle([
-        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ('LEFTPADDING', (0, 0), (-1, -1), 2),
         ('RIGHTPADDING', (0, 0), (-1, -1), 2),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
-        ('LINEBELOW', (0, 0), (-1, -1), 1.5, colors.HexColor('#0f2537')),
+        ('LINEBELOW', (0, 0), (-1, -1), 0.8, colors.HexColor('#cbd5e1')),
     ]))
     return lh_tbl
 
@@ -95,13 +95,13 @@ def _make_page_decorator(hdr, ftr):
             canvas.drawString(36, h - 26, _clean_text(hdr['company_name']))
             canvas.setStrokeColor(colors.HexColor('#cbd5e1'))
             canvas.setLineWidth(0.6)
-            canvas.line(36, h - 30, w - 36, h - 30)
+            canvas.line(36, h - 31, w - 36, h - 31)
 
         # Running Footer on All Pages
-        footer_y = 42
+        footer_y = 40
         canvas.setStrokeColor(colors.HexColor('#cbd5e1'))
         canvas.setLineWidth(0.6)
-        canvas.line(36, footer_y + 10, w - 36, footer_y + 10)
+        canvas.line(36, footer_y + 11, w - 36, footer_y + 11)
 
         canvas.setFont('Helvetica-Bold', 8)
         canvas.setFillColor(colors.HexColor('#0f2537'))
@@ -115,7 +115,8 @@ def _make_page_decorator(hdr, ftr):
         canvas.drawString(36, footer_y - 20, _clean_text(contact_line))
 
         canvas.setFont('Helvetica', 8)
-        canvas.drawRightString(w - 36, footer_y - 6, f"Page {doc.page}")
+        canvas.setFillColor(colors.HexColor('#334155'))
+        canvas.drawRightString(w - 36, footer_y - 10, f"Page {doc.page}")
 
         canvas.restoreState()
 
