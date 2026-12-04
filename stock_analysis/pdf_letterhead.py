@@ -5,15 +5,22 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import streamlit as st
 from reportlab.lib.pagesizes import letter
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage, Flowable
-from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.platypus import SimpleDocTemplate, Spacer, Flowable
 from reportlab.lib import colors
 
 
 def _clean_text(text):
-    """Replaces non-Latin1 currency glyphs with readable ASCII equivalents and strips markdown."""
+    """Preserves em-dash and bullet separators while replacing non-Latin1 currency glyphs."""
     s = str(text)
-    s = s.replace('₹', 'INR ').replace('€', 'EUR ').replace('£', 'GBP ').replace('¥', 'JPY ')
+    s = (
+        s.replace('₹', 'INR ')
+         .replace('€', 'EUR ')
+         .replace('£', 'GBP ')
+         .replace('¥', 'JPY ')
+         .replace('—', '-')
+         .replace('–', '-')
+         .replace('•', '\x95')
+    )
     s = re.sub(r'\*\*|\*', '', s)
     return s.encode('latin-1', 'ignore').decode('latin-1').strip()
 
@@ -34,11 +41,8 @@ def _current_ist_timestamp():
 
 
 class _LetterheadCanvasBlock(Flowable):
-    """
-    Custom ReportLab Flowable that draws the exact TANAKALA AI SOLUTIONS letterhead
-    with crisp vector icons (location pin, envelope, phone), T-logo, QR code, and divider rule.
-    """
-    def __init__(self, hdr, width=540, height=64):
+    """Matches the exact TANAKALA AI SOLUTIONS Page 1 letterhead from your Nifty50 PDF."""
+    def __init__(self, hdr, width=540, height=68):
         super().__init__()
         self.hdr = hdr
         self.width = width
@@ -46,38 +50,38 @@ class _LetterheadCanvasBlock(Flowable):
 
     def _draw_pin_icon(self, c, x, y):
         c.saveState()
-        c.setFillColor(colors.HexColor('#1e293b'))
-        c.circle(x + 3.2, y + 4.8, 2.6, stroke=0, fill=1)
+        c.setFillColor(colors.HexColor('#0f2537'))
+        c.circle(x + 3.2, y + 5.0, 2.6, stroke=0, fill=1)
         p = c.beginPath()
-        p.moveTo(x + 0.8, y + 3.8)
+        p.moveTo(x + 0.8, y + 4.0)
         p.lineTo(x + 3.2, y + 0.2)
-        p.lineTo(x + 5.6, y + 3.8)
+        p.lineTo(x + 5.6, y + 4.0)
         p.close()
         c.drawPath(p, stroke=0, fill=1)
         c.setFillColor(colors.white)
-        c.circle(x + 3.2, y + 4.8, 1.0, stroke=0, fill=1)
+        c.circle(x + 3.2, y + 5.0, 1.0, stroke=0, fill=1)
         c.restoreState()
 
     def _draw_mail_icon(self, c, x, y):
         c.saveState()
-        c.setFillColor(colors.HexColor('#1e293b'))
-        c.roundRect(x, y + 0.8, 7.6, 5.4, 0.8, stroke=0, fill=1)
+        c.setFillColor(colors.HexColor('#0f2537'))
+        c.roundRect(x, y + 0.8, 7.8, 5.4, 0.8, stroke=0, fill=1)
         c.setStrokeColor(colors.white)
-        c.setLineWidth(0.7)
+        c.setLineWidth(0.75)
         p = c.beginPath()
         p.moveTo(x + 0.5, y + 5.8)
-        p.lineTo(x + 3.8, y + 3.2)
-        p.lineTo(x + 7.1, y + 5.8)
+        p.lineTo(x + 3.9, y + 3.2)
+        p.lineTo(x + 7.3, y + 5.8)
         c.drawPath(p, stroke=1, fill=0)
         c.restoreState()
 
     def _draw_phone_icon(self, c, x, y):
         c.saveState()
-        c.setFillColor(colors.HexColor('#1e293b'))
-        c.circle(x + 3.8, y + 3.5, 3.6, stroke=0, fill=1)
+        c.setFillColor(colors.HexColor('#0f2537'))
+        c.circle(x + 3.9, y + 3.6, 3.7, stroke=0, fill=1)
         c.setStrokeColor(colors.white)
         c.setLineWidth(1.0)
-        c.arc(x + 1.8, y + 1.5, x + 5.8, y + 5.5, 110, 140)
+        c.arc(x + 1.9, y + 1.6, x + 5.9, y + 5.6, 110, 140)
         c.restoreState()
 
     def draw(self):
@@ -89,68 +93,65 @@ class _LetterheadCanvasBlock(Flowable):
 
         left_x = 0
         if logo_path:
-            c.drawImage(logo_path, 0, 10, width=48, height=48, preserveAspectRatio=True, mask='auto')
-            left_x = 56
+            c.drawImage(logo_path, 0, 12, width=52, height=52, preserveAspectRatio=True, mask='auto')
+            left_x = 60
 
-        # Left Block: Company Name, Tagline, Founder | Title, Pin + Address
-        c.setFont('Helvetica-Bold', 13.5)
+        # Left Block
+        c.setFont('Helvetica-Bold', 15.5)
         c.setFillColor(colors.HexColor('#0f2537'))
-        c.drawString(left_x, 47, _clean_text(self.hdr['company_name']))
+        c.drawString(left_x, 51, _clean_text(self.hdr['company_name']))
 
-        c.setFont('Helvetica', 8.5)
+        c.setFont('Helvetica', 8.8)
         c.setFillColor(colors.HexColor('#334155'))
-        c.drawString(left_x, 35.5, _clean_text(self.hdr['tagline']))
+        c.drawString(left_x, 39, _clean_text(self.hdr['tagline']))
 
         founder_str = _clean_text(self.hdr['founder_name'])
         title_str = f" | {_clean_text(self.hdr['founder_title'])}"
-        c.setFont('Helvetica-Bold', 8)
+        c.setFont('Helvetica-Bold', 8.2)
         c.setFillColor(colors.HexColor('#0f2537'))
-        c.drawString(left_x, 24.5, founder_str)
-        fw = c.stringWidth(founder_str, 'Helvetica-Bold', 8)
-        c.setFont('Helvetica-Oblique', 8)
+        c.drawString(left_x, 27.5, founder_str)
+        fw = c.stringWidth(founder_str, 'Helvetica-Bold', 8.2)
+        c.setFont('Helvetica-Oblique', 8.2)
         c.setFillColor(colors.HexColor('#475569'))
-        c.drawString(left_x + fw, 24.5, title_str)
+        c.drawString(left_x + fw, 27.5, title_str)
 
-        self._draw_pin_icon(c, left_x, 12.5)
-        c.setFont('Helvetica', 8)
+        self._draw_pin_icon(c, left_x, 15)
+        c.setFont('Helvetica', 8.2)
         c.setFillColor(colors.HexColor('#475569'))
-        c.drawString(left_x + 9.5, 13.5, _clean_text(self.hdr['address']))
+        c.drawString(left_x + 10, 16, _clean_text(self.hdr['address']))
 
-        # Right Block: QR Code on Far Right + Contact Info Right-Aligned Beside QR
+        # Right Block: QR Code + Contact Info
         right_edge = self.width
         if qr_path:
-            qr_size = 44
+            qr_size = 46
             qr_x = self.width - qr_size
-            c.drawImage(qr_path, qr_x, 15, width=qr_size, height=qr_size, preserveAspectRatio=True, mask='auto')
-            c.setFont('Helvetica', 5.8)
+            c.drawImage(qr_path, qr_x, 17, width=qr_size, height=qr_size, preserveAspectRatio=True, mask='auto')
+            c.setFont('Helvetica', 6.0)
             c.setFillColor(colors.HexColor('#334155'))
-            c.drawCentredString(qr_x + (qr_size / 2.0), 8.5, _clean_text(self.hdr['qr_label']))
-            right_edge = qr_x - 8
+            c.drawCentredString(qr_x + (qr_size / 2.0), 10, _clean_text(self.hdr['qr_label']))
+            right_edge = qr_x - 10
 
-        # Row 1: Envelope Icon + Email
         email_str = _clean_text(self.hdr['username'])
-        c.setFont('Helvetica', 7.8)
+        c.setFont('Helvetica', 8.0)
         c.setFillColor(colors.HexColor('#0f2537'))
-        ew = c.stringWidth(email_str, 'Helvetica', 7.8)
-        c.drawRightString(right_edge, 47, email_str)
-        self._draw_mail_icon(c, right_edge - ew - 10.5, 46)
+        ew = c.stringWidth(email_str, 'Helvetica', 8.0)
+        c.drawRightString(right_edge, 51, email_str)
+        self._draw_mail_icon(c, right_edge - ew - 11, 50)
 
-        # Row 2: Phone Icon + Phone Number
         phone_str = _clean_text(self.hdr['phone'])
-        pw = c.stringWidth(phone_str, 'Helvetica', 7.8)
-        c.drawRightString(right_edge, 36.5, phone_str)
-        self._draw_phone_icon(c, right_edge - pw - 10.5, 35.5)
+        pw = c.stringWidth(phone_str, 'Helvetica', 8.0)
+        c.drawRightString(right_edge, 40, phone_str)
+        self._draw_phone_icon(c, right_edge - pw - 11, 39)
 
-        # Row 3: Generated IST Timestamp
         gen_str = f"Generated: {_current_ist_timestamp()}"
-        c.setFont('Helvetica', 7.5)
+        c.setFont('Helvetica', 7.8)
         c.setFillColor(colors.HexColor('#475569'))
-        c.drawRightString(right_edge, 26, _clean_text(gen_str))
+        c.drawRightString(right_edge, 29, _clean_text(gen_str))
 
-        # Bottom Divider Line Across Full Width
+        # Bottom Divider Line
         c.setStrokeColor(colors.HexColor('#cbd5e1'))
-        c.setLineWidth(0.7)
-        c.line(0, 2, self.width, 2)
+        c.setLineWidth(0.75)
+        c.line(0, 3, self.width, 3)
 
         c.restoreState()
 
@@ -176,20 +177,20 @@ def _make_page_decorator(hdr, ftr):
         canvas.setLineWidth(0.6)
         canvas.line(36, footer_y + 11, w - 36, footer_y + 11)
 
-        canvas.setFont('Helvetica-Bold', 8)
+        canvas.setFont('Helvetica-Bold', 8.2)
         canvas.setFillColor(colors.HexColor('#0f2537'))
         canvas.drawString(36, footer_y, _clean_text(f"{ftr['company_name']} — {ftr['founder_name']}"))
 
-        canvas.setFont('Helvetica', 7.5)
+        canvas.setFont('Helvetica', 7.6)
         canvas.setFillColor(colors.HexColor('#334155'))
-        canvas.drawString(36, footer_y - 10, _clean_text(ftr['services']))
+        canvas.drawString(36, footer_y - 10.5, _clean_text(ftr['services']))
 
         contact_line = f"{hdr['username']} | {hdr['phone']} | {ftr['location']}"
-        canvas.drawString(36, footer_y - 20, _clean_text(contact_line))
+        canvas.drawString(36, footer_y - 21, _clean_text(contact_line))
 
-        canvas.setFont('Helvetica', 8)
+        canvas.setFont('Helvetica', 8.2)
         canvas.setFillColor(colors.HexColor('#334155'))
-        canvas.drawRightString(w - 36, footer_y - 10, f"Page {doc.page}")
+        canvas.drawRightString(w - 36, footer_y - 10.5, f"Page {doc.page}")
 
         canvas.restoreState()
 
@@ -207,12 +208,12 @@ def build_branded_pdf(story_elements, generated_time="", pagesize=letter):
         pagesize=pagesize,
         rightMargin=36,
         leftMargin=36,
-        topMargin=36,
+        topMargin=32,
         bottomMargin=58,
     )
 
     full_story = [
-        _LetterheadCanvasBlock(hdr, width=540, height=64),
+        _LetterheadCanvasBlock(hdr, width=540, height=68),
         Spacer(1, 10),
     ] + list(story_elements)
 
