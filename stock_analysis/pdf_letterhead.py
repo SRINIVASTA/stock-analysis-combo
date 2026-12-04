@@ -120,13 +120,13 @@ class _Page1LetterheadBlock(Flowable):
         text_start_x = left_x
 
         if CROPPED_LOGO is not None:
-            logo_height = 46
+            logo_height = 48
             orig_w, orig_h = CROPPED_LOGO.getSize()
             logo_width = logo_height * (orig_w / orig_h)
             c.drawImage(
                 CROPPED_LOGO,
                 left_x,
-                12,
+                13,
                 width=logo_width,
                 height=logo_height,
                 preserveAspectRatio=True,
