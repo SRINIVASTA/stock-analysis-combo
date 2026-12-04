@@ -1,4 +1,6 @@
 import re
+import time
+from functools import lru_cache
 from io import BytesIO
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -13,8 +15,6 @@ except ImportError:
     from pdf_letterhead import build_branded_pdf, get_fonts_for_language
 
 
-from functools import lru_cache
-
 def _clean_text(text):
     """Replaces non-Latin1 currency glyphs with readable ASCII equivalents and preserves Unicode scripts."""
     s = str(text)
@@ -22,25 +22,32 @@ def _clean_text(text):
     s = re.sub(r'\*\*|\*', '', s)
     return s.strip()
 
-@lru_cache(maxsize=512)
-def _cached_translate(text: str, lang_code: str) -> str:
-    return GoogleTranslator(source="en", target=lang_code).translate(text)
 
-def _translate_text(text: str, lang_code: str) -> str:
-    """Translates English text to target language code while preserving numbers and symbols."""
-    cleaned = _clean_text(text)
-    if lang_code == "en" or not cleaned:
-        return cleaned
-    try:
-        res = _cached_translate(cleaned, lang_code)
-        return res if res else cleaned
-    except Exception as e:
-        print(f"[Translation Error ({lang_code})]: {e}")
-        return cleaned
+@lru_cache(maxsize=64)
+def _translate_bulk_cached(joined_text: str, lang_code: str) -> tuple[str, ...]:
+    """Translates all report lines in a SINGLE request with retry backoff to avoid 5 req/sec limits."""
+    items = joined_text.split("\n|||\n")
+    for attempt in range(3):
+        try:
+            translated_blob = GoogleTranslator(source="en", target=lang_code).translate(joined_text)
+            parts = [p.strip() for p in translated_blob.split("|||")]
+            if len(parts) == len(items):
+                return tuple(parts)
+            break
+        except Exception as e:
+            print(f"[Bulk Translation Retry {attempt + 1}]: {e}")
+            time.sleep(1.2 * (attempt + 1))
 
-def _translate_batch(lines: list[str], lang_code: str) -> list[str]:
-    """Translates a list of strings using per-line cached translation."""
-    return [_translate_text(line, lang_code) for line in lines]
+    # Fallback: line-by-line with 0.25s throttle (stays strictly under 5 req/sec)
+    out = []
+    for item in items:
+        try:
+            time.sleep(0.25)
+            out.append(GoogleTranslator(source="en", target=lang_code).translate(item))
+        except Exception:
+            out.append(item)
+    return tuple(out)
+
 
 def _fmt_shares(num, is_inr=False):
     """Formats share counts with Indian Crores (Cr) when applicable."""
@@ -72,7 +79,7 @@ def generate_stock_pdf_bytes(
     info=None,
     fast_data=None,
     holdings=None,
-    lang_code="en",   # <-- MAKE SURE THIS LINE IS PRESENT
+    lang_code="en",
 ):
     """Generates a complete, formatted PDF research report with TANAKALA AI SOLUTIONS letterhead."""
     info = info or {}
@@ -292,9 +299,44 @@ def generate_stock_pdf_bytes(
             f"{period_label} Regime: The MACD line spent {macd_pos_pct:.1f}% of the {period_label} timeframe in positive territory (> 0).",
             f"Immediate Signal: {imm_signal} (spread is {spread_dir} compared to prior session's {spread_prev:+.4f}).",
         ]
-    # Assemble Multilingual PDF Story Elements
+    # Assemble Multilingual PDF Story Elements (Single Bulk Translation Call)
     reg_font, bold_font = get_fonts_for_language(lang_code)
-    t = lambda s: _translate_text(s, lang_code)
+
+    raw_strings = [
+        "QUANTITATIVE STOCK FACT SHEET", "Timeframe", period_label,
+        "Valuation & Fundamental Summary", "Metric", "Value",
+        "Technical Signal Overview", "Short-Term Signal", signal_text, trend_text,
+        "Stock Ownership & Holdings Summary", "Recent Insider Transactions (Top 5)",
+        "Outside Share Liquidity & Free-Float Supply",
+        f"{period_label} Price Action & Support/Resistance Analysis",
+        f"{period_label} Moving Average (SMA) Analysis",
+        f"{period_label} Volume Activity Summary",
+        f"{period_label} RSI (14) Momentum Summary",
+        f"{period_label} MACD Trend & Momentum Summary",
+        f"Technical Charts with Support & Resistance ({period_label})",
+        "Disclaimer: Investments in securities are subject to market risks. Generated for informational purposes only.",
+    ]
+    raw_strings.extend(metrics_dict.keys())
+    raw_strings.extend(holdings_lines)
+    raw_strings.extend(liquidity_lines)
+    raw_strings.extend(price_action_lines)
+    raw_strings.extend(sma_lines)
+    raw_strings.extend(volume_lines)
+    raw_strings.extend(rsi_lines)
+    raw_strings.extend(macd_lines)
+    if isinstance(insider_df, pd.DataFrame) and not insider_df.empty:
+        raw_strings.extend([c for c in insider_df.columns if str(c).lower() != 'url'][:4])
+
+    unique_clean = list(dict.fromkeys(_clean_text(s) for s in raw_strings if _clean_text(s)))
+    if lang_code != "en" and unique_clean:
+        translated_tuple = _translate_bulk_cached("\n|||\n".join(unique_clean), lang_code)
+        tr_map = dict(zip(unique_clean, translated_tuple))
+    else:
+        tr_map = {}
+
+    def t(s):
+        c = _clean_text(s)
+        return tr_map.get(c, c)
 
     styles = getSampleStyleSheet()
     styles['Normal'].fontName = reg_font
@@ -346,9 +388,8 @@ def generate_stock_pdf_bytes(
         if not lines:
             return sec_number
         story.append(Paragraph(f"<b>{sec_number}. {t(title)}</b>", styles['Heading2']))
-        translated_lines = _translate_batch(lines, lang_code)
-        for line in translated_lines:
-            story.append(Paragraph(f"• {line}", styles['Normal']))
+        for line in lines:
+            story.append(Paragraph(f"• {t(line)}", styles['Normal']))
         story.append(Spacer(1, 8))
         return sec_number + 1
 
