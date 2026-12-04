@@ -75,12 +75,13 @@ QR_PATH = os.path.join(ROOT_DIR, "assets", "qr.png")
 
 
 def _get_cropped_logo(logo_path: str) -> ImageReader | None:
-    """Auto-trim surrounding whitespace so the 'T' mark fills the full header height."""
+    """Auto-trim transparent and white borders so the T-logo fills 100% of its box."""
     if not os.path.exists(logo_path):
         return None
     img = Image.open(logo_path).convert("RGBA")
-    bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
-    diff = ImageChops.difference(img.convert("RGB"), bg.convert("RGB"))
+    white_bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
+    flat = Image.alpha_composite(white_bg, img).convert("RGB")
+    diff = ImageChops.difference(flat, Image.new("RGB", img.size, (255, 255, 255)))
     bbox = diff.getbbox()
     if bbox:
         img = img.crop(bbox)
@@ -88,7 +89,6 @@ def _get_cropped_logo(logo_path: str) -> ImageReader | None:
     img.save(buf, format="PNG")
     buf.seek(0)
     return ImageReader(buf)
-
 
 CROPPED_LOGO = _get_cropped_logo(LOGO_PATH)
 
@@ -120,13 +120,13 @@ class _Page1LetterheadBlock(Flowable):
         text_start_x = left_x
 
         if CROPPED_LOGO is not None:
-            logo_height = 48
+            logo_height = 46
             orig_w, orig_h = CROPPED_LOGO.getSize()
             logo_width = logo_height * (orig_w / orig_h)
             c.drawImage(
                 CROPPED_LOGO,
                 left_x,
-                13,
+                14.5,
                 width=logo_width,
                 height=logo_height,
                 preserveAspectRatio=True,
