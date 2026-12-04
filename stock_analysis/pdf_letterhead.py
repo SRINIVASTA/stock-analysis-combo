@@ -5,7 +5,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import streamlit as st
 from reportlab.lib.pagesizes import letter
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage, Flowable
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib import colors
 
@@ -33,72 +33,126 @@ def _current_ist_timestamp():
     return datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST")
 
 
-def _build_letterhead_table(hdr, styles):
-    """Builds the exact edge-aligned TANAKALA AI SOLUTIONS Page 1 letterhead."""
-    gen_str = _current_ist_timestamp()
+class _LetterheadCanvasBlock(Flowable):
+    """
+    Custom ReportLab Flowable that draws the exact TANAKALA AI SOLUTIONS letterhead
+    with crisp vector icons (location pin, envelope, phone), T-logo, QR code, and divider rule.
+    """
+    def __init__(self, hdr, width=540, height=64):
+        super().__init__()
+        self.hdr = hdr
+        self.width = width
+        self.height = height
 
-    left_html = (
-        f"<font size='13.5' color='#0f2537'><b>{_clean_text(hdr['company_name'])}</b></font><br/>"
-        f"<font size='8.5' color='#334155'>{_clean_text(hdr['tagline'])}</font><br/>"
-        f"<font size='8' color='#0f2537'><b>{_clean_text(hdr['founder_name'])}</b> | "
-        f"<font color='#475569'><i>{_clean_text(hdr['founder_title'])}</i></font></font><br/>"
-        f"<font size='8' color='#475569'>{_clean_text(hdr['address'])}</font>"
-    )
-    right_html = (
-        f"<para align='right'>"
-        f"<font size='8' color='#0f2537'>{_clean_text(hdr['username'])}</font><br/>"
-        f"<font size='8' color='#0f2537'>{_clean_text(hdr['phone'])}</font><br/>"
-        f"<font size='7.5' color='#475569'>Generated: {_clean_text(gen_str)}</font>"
-        f"</para>"
-    )
+    def _draw_pin_icon(self, c, x, y):
+        c.saveState()
+        c.setFillColor(colors.HexColor('#1e293b'))
+        c.circle(x + 3.2, y + 4.8, 2.6, stroke=0, fill=1)
+        p = c.beginPath()
+        p.moveTo(x + 0.8, y + 3.8)
+        p.lineTo(x + 3.2, y + 0.2)
+        p.lineTo(x + 5.6, y + 3.8)
+        p.close()
+        c.drawPath(p, stroke=0, fill=1)
+        c.setFillColor(colors.white)
+        c.circle(x + 3.2, y + 4.8, 1.0, stroke=0, fill=1)
+        c.restoreState()
 
-    logo_path = _resolve_asset(os.path.join("assets", "logo.png"))
-    qr_path = _resolve_asset(os.path.join("assets", "qr.png"))
+    def _draw_mail_icon(self, c, x, y):
+        c.saveState()
+        c.setFillColor(colors.HexColor('#1e293b'))
+        c.roundRect(x, y + 0.8, 7.6, 5.4, 0.8, stroke=0, fill=1)
+        c.setStrokeColor(colors.white)
+        c.setLineWidth(0.7)
+        p = c.beginPath()
+        p.moveTo(x + 0.5, y + 5.8)
+        p.lineTo(x + 3.8, y + 3.2)
+        p.lineTo(x + 7.1, y + 5.8)
+        c.drawPath(p, stroke=1, fill=0)
+        c.restoreState()
 
-    # Total usable page width = 612 - 36 - 36 = 540pt
-    row = []
-    widths = []
+    def _draw_phone_icon(self, c, x, y):
+        c.saveState()
+        c.setFillColor(colors.HexColor('#1e293b'))
+        c.circle(x + 3.8, y + 3.5, 3.6, stroke=0, fill=1)
+        c.setStrokeColor(colors.white)
+        c.setLineWidth(1.0)
+        c.arc(x + 1.8, y + 1.5, x + 5.8, y + 5.5, 110, 140)
+        c.restoreState()
 
-    if logo_path:
-        row.append(RLImage(logo_path, width=50, height=50))
-        widths.append(56)
+    def draw(self):
+        c = self.canv
+        c.saveState()
 
-    qr_w = 56 if qr_path else 0
-    logo_w = 56 if logo_path else 0
-    rem_w = 540 - logo_w - qr_w
-    left_w = int(rem_w * 0.60)
-    right_w = rem_w - left_w
+        logo_path = _resolve_asset(os.path.join("assets", "logo.png"))
+        qr_path = _resolve_asset(os.path.join("assets", "qr.png"))
 
-    row.extend([Paragraph(left_html, styles['Normal']), Paragraph(right_html, styles['Normal'])])
-    widths.extend([left_w, right_w])
+        left_x = 0
+        if logo_path:
+            c.drawImage(logo_path, 0, 10, width=48, height=48, preserveAspectRatio=True, mask='auto')
+            left_x = 56
 
-    if qr_path:
-        qr_cell = [
-            RLImage(qr_path, width=44, height=44),
-            Paragraph(
-                f"<para align='center'><font size='6' color='#334155'>{_clean_text(hdr['qr_label'])}</font></para>",
-                styles['Normal']
-            ),
-        ]
-        row.append(qr_cell)
-        widths.append(qr_w)
+        # Left Block: Company Name, Tagline, Founder | Title, Pin + Address
+        c.setFont('Helvetica-Bold', 13.5)
+        c.setFillColor(colors.HexColor('#0f2537'))
+        c.drawString(left_x, 47, _clean_text(self.hdr['company_name']))
 
-    lh_tbl = Table([row], colWidths=widths)
-    style_cmds = [
-        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('TOPPADDING', (0, 0), (-1, -1), 0),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
-        ('LEFTPADDING', (0, 0), (-1, -1), 3),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 3),
-        ('LEFTPADDING', (0, 0), (0, -1), 0),     # Flush left edge
-        ('RIGHTPADDING', (-1, 0), (-1, -1), 0),   # Flush right edge
-        ('LINEBELOW', (0, 0), (-1, -1), 0.8, colors.HexColor('#cbd5e1')),
-    ]
-    if qr_path:
-        style_cmds.append(('ALIGN', (-1, 0), (-1, -1), 'RIGHT'))
+        c.setFont('Helvetica', 8.5)
+        c.setFillColor(colors.HexColor('#334155'))
+        c.drawString(left_x, 35.5, _clean_text(self.hdr['tagline']))
 
-    lh_tbl.setStyle(TableStyle(style_cmds))
-    return lh_tbl
+        founder_str = _clean_text(self.hdr['founder_name'])
+        title_str = f" | {_clean_text(self.hdr['founder_title'])}"
+        c.setFont('Helvetica-Bold', 8)
+        c.setFillColor(colors.HexColor('#0f2537'))
+        c.drawString(left_x, 24.5, founder_str)
+        fw = c.stringWidth(founder_str, 'Helvetica-Bold', 8)
+        c.setFont('Helvetica-Oblique', 8)
+        c.setFillColor(colors.HexColor('#475569'))
+        c.drawString(left_x + fw, 24.5, title_str)
+
+        self._draw_pin_icon(c, left_x, 12.5)
+        c.setFont('Helvetica', 8)
+        c.setFillColor(colors.HexColor('#475569'))
+        c.drawString(left_x + 9.5, 13.5, _clean_text(self.hdr['address']))
+
+        # Right Block: QR Code on Far Right + Contact Info Right-Aligned Beside QR
+        right_edge = self.width
+        if qr_path:
+            qr_size = 44
+            qr_x = self.width - qr_size
+            c.drawImage(qr_path, qr_x, 15, width=qr_size, height=qr_size, preserveAspectRatio=True, mask='auto')
+            c.setFont('Helvetica', 5.8)
+            c.setFillColor(colors.HexColor('#334155'))
+            c.drawCentredString(qr_x + (qr_size / 2.0), 8.5, _clean_text(self.hdr['qr_label']))
+            right_edge = qr_x - 8
+
+        # Row 1: Envelope Icon + Email
+        email_str = _clean_text(self.hdr['username'])
+        c.setFont('Helvetica', 7.8)
+        c.setFillColor(colors.HexColor('#0f2537'))
+        ew = c.stringWidth(email_str, 'Helvetica', 7.8)
+        c.drawRightString(right_edge, 47, email_str)
+        self._draw_mail_icon(c, right_edge - ew - 10.5, 46)
+
+        # Row 2: Phone Icon + Phone Number
+        phone_str = _clean_text(self.hdr['phone'])
+        pw = c.stringWidth(phone_str, 'Helvetica', 7.8)
+        c.drawRightString(right_edge, 36.5, phone_str)
+        self._draw_phone_icon(c, right_edge - pw - 10.5, 35.5)
+
+        # Row 3: Generated IST Timestamp
+        gen_str = f"Generated: {_current_ist_timestamp()}"
+        c.setFont('Helvetica', 7.5)
+        c.setFillColor(colors.HexColor('#475569'))
+        c.drawRightString(right_edge, 26, _clean_text(gen_str))
+
+        # Bottom Divider Line Across Full Width
+        c.setStrokeColor(colors.HexColor('#cbd5e1'))
+        c.setLineWidth(0.7)
+        c.line(0, 2, self.width, 2)
+
+        c.restoreState()
 
 
 def _make_page_decorator(hdr, ftr):
@@ -146,7 +200,6 @@ def build_branded_pdf(story_elements, generated_time="", pagesize=letter):
     """Wraps any ReportLab story with st.secrets['header'] and st.secrets['footer']."""
     hdr = st.secrets["header"]
     ftr = st.secrets["footer"]
-    styles = getSampleStyleSheet()
     buf = BytesIO()
 
     doc = SimpleDocTemplate(
@@ -154,12 +207,12 @@ def build_branded_pdf(story_elements, generated_time="", pagesize=letter):
         pagesize=pagesize,
         rightMargin=36,
         leftMargin=36,
-        topMargin=42,
+        topMargin=36,
         bottomMargin=58,
     )
 
     full_story = [
-        _build_letterhead_table(hdr, styles),
+        _LetterheadCanvasBlock(hdr, width=540, height=64),
         Spacer(1, 10),
     ] + list(story_elements)
 
