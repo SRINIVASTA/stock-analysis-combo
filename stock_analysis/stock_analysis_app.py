@@ -551,9 +551,13 @@ def main():
                 "English": "en",
                 "हिन्दी (Hindi)": "hi",
                 "తెలుగు (Telugu)": "te",
+                "தமிழ் (Tamil)": "ta",
+                "ಕನ್ನಡ (Kannada)": "kn",
+                "मराठी (Marathi)": "mr",
             }
-            selected_lang = st.selectbox("🌐 PDF Language", list(LANGUAGES.keys()))
+            selected_lang = st.selectbox("🌐 PDF Language", list(LANGUAGES.keys()), key="pdf_lang_select")
             lang_code = LANGUAGES[selected_lang]
+
             pdf_bytes = generate_stock_pdf_bytes(
                 symbol, long_name, period, period_label, formatted_time,
                 currency_symbol, major_symbol, current_price, market_cap,
@@ -561,9 +565,14 @@ def main():
                 calculated_roe, dte_val, op_margin,
                 generate_signal(hist['RSI'], hist['MACD'], hist['Signal']),
                 trend_text, hist, info=info, fast_data=fast_data, holdings=holdings,
-                lang_code=lang_code
+                lang_code=lang_code,
             )
-            st.download_button("📄 Download PDF Research Report", data=pdf_bytes, file_name=f"{symbol}_{period}_{lang_code}_report.pdf", mime="application/pdf")
+            st.download_button(
+                label=f"📄 Download PDF ({selected_lang})",
+                data=pdf_bytes,
+                file_name=f"{symbol}_{period}_{lang_code}_report.pdf",
+                mime="application/pdf",
+            )
         if st.button("🔄 Refresh Current Price"):
             st.cache_data.clear()
             st.rerun()
