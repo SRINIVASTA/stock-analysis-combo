@@ -10,7 +10,7 @@ from reportlab.lib import colors
 
 
 def _clean_text(text):
-    """Preserves em-dash and bullet separators while replacing non-Latin1 currency glyphs."""
+    """Preserves round bullets (•) and dashes in WinAnsi (cp1252) while replacing currency glyphs."""
     s = str(text)
     s = (
         s.replace('₹', 'INR ')
@@ -19,10 +19,9 @@ def _clean_text(text):
          .replace('¥', 'JPY ')
          .replace('—', '-')
          .replace('–', '-')
-         .replace('•', '\x95')
     )
     s = re.sub(r'\*\*|\*', '', s)
-    return s.encode('latin-1', 'ignore').decode('latin-1').strip()
+    return s.encode('cp1252', 'ignore').decode('cp1252').strip()
 
 
 def _resolve_asset(rel_path):
@@ -93,18 +92,13 @@ class _LetterheadCanvasBlock(Flowable):
 
         left_x = 0
         if logo_path:
-            box_size = 54
-            box_y = 12
-            # Draw crisp dark-navy rounded border around T-logo matching nifty*.pdf
-            c.setStrokeColor(colors.HexColor('#0f2537'))
-            c.setLineWidth(0.85)
-            c.roundRect(0.4, box_y, box_size, box_size, 3, stroke=1, fill=0)
+            # Draw logo directly without extra outer box (logo.png already contains its own border)
             c.drawImage(
                 logo_path,
-                3.4,
-                box_y + 3,
-                width=box_size - 6,
-                height=box_size - 6,
+                0,
+                12,
+                width=54,
+                height=54,
                 preserveAspectRatio=True,
                 mask='auto',
             )
@@ -193,7 +187,7 @@ def _make_page_decorator(hdr, ftr):
 
         canvas.setFont('Helvetica-Bold', 8.2)
         canvas.setFillColor(colors.HexColor('#0f2537'))
-        canvas.drawString(36, footer_y, _clean_text(f"{ftr['company_name']} — {ftr['founder_name']}"))
+        canvas.drawString(36, footer_y, _clean_text(f"{ftr['company_name']} - {ftr['founder_name']}"))
 
         canvas.setFont('Helvetica', 7.6)
         canvas.setFillColor(colors.HexColor('#334155'))
