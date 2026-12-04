@@ -103,13 +103,49 @@ def _clean_text(text) -> str:
 
 
 class _Page1LetterheadBlock(Flowable):
-    """Draws the Page 1 TANAKALA AI SOLUTIONS letterhead using your Nifty50 layout & cropped logo."""
+    """Draws the Page 1 TANAKALA AI SOLUTIONS letterhead matching nifty*.pdf pixel-for-pixel."""
     def __init__(self, cfg: dict, generated_at_ist: str, width: float = 540, height: float = 66):
         super().__init__()
         self.cfg = cfg
         self.generated_at_ist = generated_at_ist
         self.width = width
         self.height = height
+
+    def _draw_pin_icon(self, c, x, y):
+        c.saveState()
+        c.setFillColor(colors.HexColor("#1A2B4C"))
+        c.circle(x + 3.2, y + 4.8, 2.5, stroke=0, fill=1)
+        p = c.beginPath()
+        p.moveTo(x + 0.8, y + 3.8)
+        p.lineTo(x + 3.2, y + 0.2)
+        p.lineTo(x + 5.6, y + 3.8)
+        p.close()
+        c.drawPath(p, stroke=0, fill=1)
+        c.setFillColor(colors.white)
+        c.circle(x + 3.2, y + 4.8, 1.0, stroke=0, fill=1)
+        c.restoreState()
+
+    def _draw_mail_icon(self, c, x, y):
+        c.saveState()
+        c.setFillColor(colors.HexColor("#1A2B4C"))
+        c.roundRect(x, y + 0.8, 7.6, 5.2, 0.8, stroke=0, fill=1)
+        c.setStrokeColor(colors.white)
+        c.setLineWidth(0.75)
+        p = c.beginPath()
+        p.moveTo(x + 0.5, y + 5.6)
+        p.lineTo(x + 3.8, y + 3.1)
+        p.lineTo(x + 7.1, y + 5.6)
+        c.drawPath(p, stroke=1, fill=0)
+        c.restoreState()
+
+    def _draw_phone_icon(self, c, x, y):
+        c.saveState()
+        c.setFillColor(colors.HexColor("#1A2B4C"))
+        c.circle(x + 3.8, y + 3.5, 3.6, stroke=0, fill=1)
+        c.setStrokeColor(colors.white)
+        c.setLineWidth(1.0)
+        c.arc(x + 1.8, y + 1.5, x + 5.8, y + 5.5, 110, 140)
+        c.restoreState()
 
     def draw(self):
         c = self.canv
@@ -134,7 +170,7 @@ class _Page1LetterheadBlock(Flowable):
             )
             text_start_x = left_x + logo_width + 10
 
-        # Left Block: Company, Tagline, Founder | Title, Address
+        # Left Block: Company, Tagline, Founder | Title, Pin + Address
         c.setFont(BOLD_FONT, 14)
         c.setFillColor(colors.HexColor("#1A2B4C"))
         c.drawString(text_start_x, top_y, _clean_text(self.cfg["header_company"]))
@@ -143,14 +179,20 @@ class _Page1LetterheadBlock(Flowable):
         c.setFillColor(colors.HexColor("#4A5568"))
         c.drawString(text_start_x, top_y - 12.5, _clean_text(self.cfg["header_tagline"]))
 
-        founder_line = f"{self.cfg['founder_name']} | {self.cfg['founder_title']}"
+        founder_str = _clean_text(self.cfg["founder_name"])
+        title_str = f" | {_clean_text(self.cfg['founder_title'])}"
         c.setFont(BOLD_FONT, 8)
         c.setFillColor(colors.HexColor("#1A2B4C"))
-        c.drawString(text_start_x, top_y - 24, _clean_text(founder_line))
-
+        c.drawString(text_start_x, top_y - 24, founder_str)
+        fw = c.stringWidth(founder_str, BOLD_FONT, 8)
         c.setFont(REGULAR_FONT, 8)
         c.setFillColor(colors.HexColor("#4A5568"))
-        c.drawString(text_start_x, top_y - 35.5, _clean_text(self.cfg["header_address"]))
+        c.drawString(text_start_x + fw, top_y - 24, title_str)
+
+        self._draw_pin_icon(c, text_start_x, top_y - 36.5)
+        c.setFont(REGULAR_FONT, 8)
+        c.setFillColor(colors.HexColor("#4A5568"))
+        c.drawString(text_start_x + 9.5, top_y - 35.5, _clean_text(self.cfg["header_address"]))
 
         # Right Block: QR Code + Email, Phone, IST Timestamp
         right_edge = self.width
@@ -163,10 +205,17 @@ class _Page1LetterheadBlock(Flowable):
             c.drawCentredString(qr_x + (qr_size / 2.0), 10, _clean_text(self.cfg["qr_label"]))
             right_edge = qr_x - 10
 
+        email_str = _clean_text(self.cfg["username"])
         c.setFont(REGULAR_FONT, 8.2)
         c.setFillColor(colors.HexColor("#333333"))
-        c.drawRightString(right_edge, top_y, f"Email: {_clean_text(self.cfg['username'])}")
-        c.drawRightString(right_edge, top_y - 12.5, f"Phone: {_clean_text(self.cfg['phone'])}")
+        ew = c.stringWidth(email_str, REGULAR_FONT, 8.2)
+        c.drawRightString(right_edge, top_y, email_str)
+        self._draw_mail_icon(c, right_edge - ew - 10.5, top_y - 1)
+
+        phone_str = _clean_text(self.cfg["phone"])
+        pw = c.stringWidth(phone_str, REGULAR_FONT, 8.2)
+        c.drawRightString(right_edge, top_y - 12.5, phone_str)
+        self._draw_phone_icon(c, right_edge - pw - 10.5, top_y - 13.5)
 
         c.setFont(REGULAR_FONT, 7.5)
         c.setFillColor(colors.HexColor("#4A5568"))
@@ -208,7 +257,7 @@ def _make_letterhead_callback(cfg: dict):
         canvas.drawString(
             left_x,
             bottom_y + 7,
-            _clean_text(f"{cfg['footer_company']} — {cfg['footer_founder']}"),
+            f"{_clean_text(cfg['footer_company'])} \u2014 {_clean_text(cfg['footer_founder'])}",
         )
 
         canvas.setFont(REGULAR_FONT, 7.5)
