@@ -52,27 +52,32 @@ def _translate_bulk_cached(joined_text: str, lang_code: str) -> tuple[str, ...]:
         st.warning("⚠️ GROQ_API_KEY not found in Streamlit Secrets. Generating English PDF.")
         return tuple(items)
 
-    try:
-        client = Groq(api_key=api_key)
-        payload = {str(i): text for i, text in enumerate(items)}
-        prompt = (
-            f"Translate all values in this JSON object from English to natural financial {target_lang}. "
-            "Keep all numbers, currency codes (INR, USD), dates, percentages, and stock symbols (SMA, RSI, MACD, EPS, ROE, P/E) accurate. "
-            "Return ONLY valid JSON with the exact same string keys.\n\n"
-            f"{json.dumps(payload, ensure_ascii=False)}"
-        )
-        resp = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=[{"role": "user", "content": prompt}],
-            response_format={"type": "json_object"},
-            temperature=0.1,
-        )
-        translated_map = json.loads(resp.choices[0].message.content)
-        return tuple(str(translated_map.get(str(i), items[i])).strip() for i in range(len(items)))
-    except Exception as e:
-        st.error(f"❌ Groq translation failed ({lang_code}): {e}")
-        return tuple(items)
+    client = Groq(api_key=api_key)
+    payload = {str(i): text for i, text in enumerate(items)}
+    prompt = (
+        f"Translate all values in this JSON object from English to natural financial {target_lang}. "
+        "Keep all numbers, currency codes (INR, USD), dates, percentages, and stock symbols (SMA, RSI, MACD, EPS, ROE, P/E) accurate. "
+        "Return ONLY valid JSON with the exact same string keys.\n\n"
+        f"{json.dumps(payload, ensure_ascii=False)}"
+    )
 
+    last_err = None
+    for model_id in ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.1-8b-instant"):
+        try:
+            resp = client.chat.completions.create(
+                model=model_id,
+                messages=[{"role": "user", "content": prompt}],
+                response_format={"type": "json_object"},
+                temperature=0.1,
+            )
+            translated_map = json.loads(resp.choices[0].message.content)
+            return tuple(str(translated_map.get(str(i), items[i])).strip() for i in range(len(items)))
+        except Exception as e:
+            last_err = e
+            continue
+
+    st.error(f"❌ Groq translation failed ({lang_code}): {last_err}")
+    return tuple(items)
 
 def _fmt_shares(num, is_inr=False):
     """Formats share counts with Indian Crores (Cr) when applicable."""
