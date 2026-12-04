@@ -10,3 +10,4 @@ scipy
 starlette>=0.36.0,<0.40.0
 reportlab
 deep-translator
+uharfbuzz
