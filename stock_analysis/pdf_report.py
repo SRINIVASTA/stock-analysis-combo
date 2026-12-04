@@ -1,10 +1,12 @@
+import json
+import os
 import re
-import time
 from functools import lru_cache
 from io import BytesIO
 import pandas as pd
 import matplotlib.pyplot as plt
-from deep_translator import GoogleTranslator
+import streamlit as st
+from groq import Groq
 from reportlab.platypus import Paragraph, Spacer, Table, TableStyle, Image as RLImage, PageBreak
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib import colors
@@ -13,6 +15,14 @@ try:
     from stock_analysis.pdf_letterhead import build_branded_pdf, get_fonts_for_language
 except ImportError:
     from pdf_letterhead import build_branded_pdf, get_fonts_for_language
+
+LANG_NAMES = {
+    "hi": "Hindi",
+    "te": "Telugu",
+    "ta": "Tamil",
+    "kn": "Kannada",
+    "mr": "Marathi",
+}
 
 
 def _clean_text(text):
@@ -25,28 +35,33 @@ def _clean_text(text):
 
 @lru_cache(maxsize=64)
 def _translate_bulk_cached(joined_text: str, lang_code: str) -> tuple[str, ...]:
-    """Translates all report lines in a SINGLE request with retry backoff to avoid 5 req/sec limits."""
+    """Translates all report strings in a SINGLE fast Groq JSON call."""
     items = joined_text.split("\n|||\n")
-    for attempt in range(3):
-        try:
-            translated_blob = GoogleTranslator(source="en", target=lang_code).translate(joined_text)
-            parts = [p.strip() for p in translated_blob.split("|||")]
-            if len(parts) == len(items):
-                return tuple(parts)
-            break
-        except Exception as e:
-            print(f"[Bulk Translation Retry {attempt + 1}]: {e}")
-            time.sleep(1.2 * (attempt + 1))
+    target_lang = LANG_NAMES.get(lang_code, lang_code)
+    api_key = st.secrets.get("GROQ_API_KEY") or os.getenv("GROQ_API_KEY")
+    if not api_key:
+        return tuple(items)
 
-    # Fallback: line-by-line with 0.25s throttle (stays strictly under 5 req/sec)
-    out = []
-    for item in items:
-        try:
-            time.sleep(0.25)
-            out.append(GoogleTranslator(source="en", target=lang_code).translate(item))
-        except Exception:
-            out.append(item)
-    return tuple(out)
+    try:
+        client = Groq(api_key=api_key)
+        payload = {str(i): text for i, text in enumerate(items)}
+        prompt = (
+            f"Translate all values in this JSON object from English to natural financial {target_lang}. "
+            "Keep all numbers, currency codes (INR, USD), dates, percentages, and stock symbols (SMA, RSI, MACD, EPS, ROE, P/E) accurate. "
+            "Return ONLY valid JSON with the exact same string keys.\n\n"
+            f"{json.dumps(payload, ensure_ascii=False)}"
+        )
+        resp = client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"},
+            temperature=0.1,
+        )
+        translated_map = json.loads(resp.choices[0].message.content)
+        return tuple(str(translated_map.get(str(i), items[i])).strip() for i in range(len(items)))
+    except Exception as e:
+        print(f"[Groq Translation Error ({lang_code})]: {e}")
+        return tuple(items)
 
 
 def _fmt_shares(num, is_inr=False):
