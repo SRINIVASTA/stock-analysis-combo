@@ -6,6 +6,8 @@ from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage, PageBreak
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib import colors
+from pdf_letterhead import build_branded_pdf  # <-- Add this line here
+
 
 
 def _clean_text(text):
