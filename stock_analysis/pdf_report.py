@@ -73,7 +73,7 @@ def generate_stock_pdf_bytes(
     info=None,
     fast_data=None,
     holdings=None,
-    lang_code="en",
+    lang_code="en",   # <-- MAKE SURE THIS LINE IS PRESENT
 ):
     """Generates a complete, formatted PDF research report with TANAKALA AI SOLUTIONS letterhead."""
     info = info or {}
