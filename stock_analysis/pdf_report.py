@@ -318,11 +318,12 @@ def generate_stock_pdf_bytes(
     if isinstance(insider_df, pd.DataFrame) and not insider_df.empty:
         story.append(Paragraph("<b>Recent Insider Transactions (Top 5)</b>", styles['Heading3']))
         sub_df = insider_df.head(5).copy()
-        cols = list(sub_df.columns[:4])
+        cols = [c for c in sub_df.columns if str(c).lower() != 'url'][:4]
         ins_rows = [[_clean_text(c) for c in cols]]
         for _, r in sub_df.iterrows():
-            ins_rows.append([_clean_text(r[c])[:28] for c in cols])
-        ins_tbl = Table(ins_rows, colWidths=[130] * len(cols))
+            ins_rows.append([_clean_text(r[c])[:45] for c in cols])
+        col_widths = [85, 85, 250] if len(cols) == 3 else [130] * len(cols)
+        ins_tbl = Table(ins_rows, colWidths=col_widths)
         ins_tbl.setStyle(TableStyle([
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#2f5597')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
