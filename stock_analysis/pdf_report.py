@@ -1,5 +1,6 @@
 import re
 from io import BytesIO
+import pandas as pd
 import matplotlib.pyplot as plt
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage, PageBreak
@@ -13,6 +14,14 @@ def _clean_text(text):
     s = s.replace('₹', 'INR ').replace('€', 'EUR ').replace('£', 'GBP ').replace('¥', 'JPY ')
     s = re.sub(r'\*\*|\*', '', s)
     return s.encode('latin-1', 'ignore').decode('latin-1').strip()
+
+
+def _fmt_shares(num, is_inr=False):
+    """Formats share counts with Indian Crores (Cr) when applicable."""
+    val = int(round(num))
+    if is_inr:
+        return f"{val / 1e7:,.2f} Cr ({val:,})"
+    return f"{val:,}"
 
 
 def generate_stock_pdf_bytes(
@@ -40,14 +49,15 @@ def generate_stock_pdf_bytes(
     fast_data=None,
     holdings=None,
 ):
-    """Generates a complete, formatted PDF research report including Support & Resistance levels."""
+    """Generates a complete, formatted PDF research report matching all dashboard sections."""
     info = info or {}
     fast_data = fast_data or {}
     holdings = holdings or {}
 
     plain_sym = currency_symbol.replace(r'\$', '$')
     plain_maj = major_symbol.replace(r'\$', '$')
-
+    is_inr = '₹' in plain_maj or 'INR' in plain_maj.upper()
+    # 1. Valuation & Fundamental Metrics
     metrics_dict = {
         "Current Price": f"{plain_sym}{current_price:.2f}",
         "Market Cap": f"{plain_maj}{market_cap / 1e12:.2f} T" if market_cap else "N/A",
@@ -61,10 +71,11 @@ def generate_stock_pdf_bytes(
         "Operating Margin": f"{op_margin * 100:.2f}%" if op_margin is not None else "N/A",
     }
 
-    # Build Ownership & Holdings lines if available
+    # 2. Ownership & Holdings Summary (+ Insider Transactions if present)
     holdings_lines = []
     mh = holdings.get('major')
     insiders_pct = None
+    inst_pct = None
     if mh is not None and not mh.empty:
         try:
             data = mh.iloc[:, 0].to_dict()
@@ -83,7 +94,12 @@ def generate_stock_pdf_bytes(
         except Exception:
             pass
 
-    # Build Liquidity & Free-Float lines
+    insider_df = holdings.get('insider') if holdings.get('insider') is not None else holdings.get('insiders')
+    fx_rate = fast_data.get('usd_to_local') or info.get('usd_to_local')
+    if fx_rate:
+        holdings_lines.append(f"Insider Value Conversion Rate: 1 USD = {plain_maj}{float(fx_rate):.2f}")
+
+    # 3. Outside Share Liquidity & Free-Float Supply
     is_subunit = fast_data.get('is_subunit', False)
     major_price = (current_price / 100.0) if (is_subunit and current_price) else current_price
     total_shares = info.get('sharesOutstanding') or fast_data.get('shares')
@@ -94,17 +110,46 @@ def generate_stock_pdf_bytes(
     if total_shares and total_shares > 0:
         raw_float = info.get('floatShares')
         float_shares = raw_float or (total_shares * (1.0 - insiders_pct) if insiders_pct is not None else total_shares)
+        locked_shares = max(0.0, total_shares - float_shares)
+        locked_pct = (locked_shares / total_shares) * 100.0
+        float_pct = (float_shares / total_shares) * 100.0
+
+        inst_shares = (total_shares * inst_pct) if inst_pct is not None else 0.0
+        retail_float = max(0.0, float_shares - inst_shares)
+
         avg_vol = float(hist['Volume'].mean())
         latest_vol = float(hist['Volume'].iloc[-1])
-        liquidity_lines.append(f"Total Issued Shares: {int(total_shares):,}")
+        cum_vol = float(hist['Volume'].sum())
+
+        daily_rot_pct = (latest_vol / float_shares) * 100.0 if float_shares > 0 else 0.0
+        avg_rot_pct = (avg_vol / float_shares) * 100.0 if float_shares > 0 else 0.0
+        cum_rot_pct = (cum_vol / float_shares) * 100.0 if float_shares > 0 else 0.0
+
+        if avg_rot_pct >= 0.50:
+            exec_rating = "High Liquidity (Tight Spreads / Optimal Execution)"
+        elif avg_rot_pct >= 0.15:
+            exec_rating = "Moderate Liquidity (Good Execution — Adequate daily volume for retail orders, though large market orders may see slight slippage)"
+        else:
+            exec_rating = "Low Liquidity (Wide Spreads / Higher Slippage Risk)"
+
+        liquidity_lines.append(f"Retail Execution Rating: {exec_rating}")
+        liquidity_lines.append(f"Total Issued Shares: {_fmt_shares(total_shares, is_inr)}")
         if raw_float is not None or insiders_pct is not None:
-            liquidity_lines.append(f"Outside Free-Float Shares: {int(float_shares):,} ({(float_shares / total_shares) * 100:.2f}%)")
-        liquidity_lines.append(f"Latest Session Volume: {int(latest_vol):,} shares ({(latest_vol / float_shares) * 100:.3f}% of float)")
+            liquidity_lines.append(f"Locked-in Promoter / Insider Shares: {_fmt_shares(locked_shares, is_inr)} ({locked_pct:.2f}%)")
+            liquidity_lines.append(f"Outside Free-Float Shares (Tradable Pool): {_fmt_shares(float_shares, is_inr)} ({float_pct:.2f}% of company)")
+        if inst_pct is not None:
+            liquidity_lines.append(f"Non-Institutional Public / Retail Float: {_fmt_shares(retail_float, is_inr)} (excluding institutional holdings)")
+        liquidity_lines.append(
+            f"Daily Liquid Share Rotation: {int(latest_vol):,} shares traded today "
+            f"({daily_rot_pct:.3f}% of outside free-float; {period_label} daily avg: {avg_rot_pct:.3f}%)"
+        )
+        liquidity_lines.append(
+            f"Cumulative {period_label} Shares Traded: {int(cum_vol):,} shares ({cum_rot_pct:.2f}% of total outside float rotated)"
+        )
         liquidity_lines.append(f"Average Daily Volume ({period_label}): {int(avg_vol):,} shares")
         if avg_vol > 0:
             liquidity_lines.append(f"Full Float Turnover Time: ~{float_shares / avg_vol:,.0f} trading days")
-
-    # Compute Support & Resistance Levels
+    # 4. Price Action, Support/Resistance & Session Breadth
     last = hist.iloc[-1]
     prev = hist.iloc[-2] if len(hist) >= 2 else last
     pivot = float((prev['High'] + prev['Low'] + prev['Close']) / 3.0)
@@ -115,19 +160,112 @@ def generate_stock_pdf_bytes(
     swing_high = float(hist['High'].max())
     swing_low = float(hist['Low'].min())
 
-    # Build Period Technical Summaries
-    start_p, end_p = hist['Open'].iloc[0], hist['Close'].iloc[-1]
-    pct_chg = ((end_p - start_p) / start_p) * 100
-    curr_rsi_val = hist['RSI'].dropna().iloc[-1] if not hist['RSI'].dropna().empty else 0
-    macd_diff_val = hist['MACD'].iloc[-1] - hist['Signal'].iloc[-1]
+    start_p, end_p = float(hist['Open'].iloc[0]), float(hist['Close'].iloc[-1])
+    pct_chg = ((end_p - start_p) / start_p) * 100.0
+    bull_sessions = int((hist['Close'] >= hist['Open']).sum())
+    bear_sessions = int((hist['Close'] < hist['Open']).sum())
+    total_sessions = len(hist)
 
-    tech_summaries = [
+    price_action_lines = [
         f"{period_label} Return: {pct_chg:+.2f}% (Open {plain_sym}{start_p:.2f} to Close {plain_sym}{end_p:.2f}; Range {plain_sym}{swing_low:.2f} - {plain_sym}{swing_high:.2f}).",
-        f"Resistance Levels: Immediate R1 at {plain_sym}{r1:.2f} | R2 at {plain_sym}{r2:.2f} | Period High at {plain_sym}{swing_high:.2f}.",
-        f"Support Levels: Pivot Point at {plain_sym}{pivot:.2f} | Immediate S1 at {plain_sym}{s1:.2f} | S2 at {plain_sym}{s2:.2f} | Period Low at {plain_sym}{swing_low:.2f}.",
-        f"Latest RSI (14): {curr_rsi_val:.2f} at {plain_sym}{end_p:.2f} | Latest MACD - Signal Spread: {macd_diff_val:+.4f}.",
+        f"Resistance Overhead: Immediate R1 at {plain_sym}{r1:.2f} | R2 at {plain_sym}{r2:.2f} | Period High at {plain_sym}{swing_high:.2f}.",
+        f"Support Below: Pivot Point at {plain_sym}{pivot:.2f} | Immediate S1 at {plain_sym}{s1:.2f} | S2 at {plain_sym}{s2:.2f} | Period Low at {plain_sym}{swing_low:.2f}.",
+        f"Session Breadth: {bull_sessions} bullish (green) sessions vs. {bear_sessions} bearish (red) sessions out of {total_sessions} trading days.",
     ]
 
+    # 5. Moving Average (SMA) Analysis
+    sma_lines = []
+    if 'SMA20' in hist.columns and 'SMA50' in hist.columns:
+        sma20_val = float(hist['SMA20'].dropna().iloc[-1])
+        sma50_val = float(hist['SMA50'].dropna().iloc[-1])
+        pos20 = "above" if end_p >= sma20_val else "below"
+        pos50 = "above" if end_p >= sma50_val else "below"
+        align = "Bullish Alignment (SMA 20 > SMA 50)" if sma20_val > sma50_val else "Bearish Alignment (SMA 20 < SMA 50)"
+        sma_lines = [
+            f"Current Price vs. SMA 20: Price ({plain_sym}{end_p:.2f}) is trading {pos20} the 20-period SMA ({plain_sym}{sma20_val:.2f}).",
+            f"Current Price vs. SMA 50: Price ({plain_sym}{end_p:.2f}) is trading {pos50} the 50-period SMA ({plain_sym}{sma50_val:.2f}).",
+            f"Trend Structure: {align} at the end of the {period_label} window.",
+        ]
+
+    # 6. Volume Activity Summary
+    avg_vol_val = float(hist['Volume'].mean())
+    latest_vol_val = float(hist['Volume'].iloc[-1])
+    vol_ratio = (latest_vol_val / avg_vol_val) if avg_vol_val > 0 else 0.0
+    peak_idx = hist['Volume'].idxmax()
+    peak_vol_val = int(hist.loc[peak_idx, 'Volume'])
+    peak_price_val = float(hist.loc[peak_idx, 'Close'])
+    peak_date_str = peak_idx.strftime('%b %d, %Y') if hasattr(peak_idx, 'strftime') else str(peak_idx)[:10]
+
+    volume_lines = [
+        f"Average Daily Volume: {int(avg_vol_val):,} shares over the {period_label} period.",
+        f"Latest Session Volume: {int(latest_vol_val):,} shares at {plain_sym}{end_p:.2f} ({vol_ratio:.2f}x of period average).",
+        f"Peak Volume Spike: {peak_vol_val:,} shares recorded on {peak_date_str} at {plain_sym}{peak_price_val:.2f}.",
+    ]
+
+    # 7. RSI (14) Momentum Summary
+    rsi_lines = []
+    rsi_series = hist['RSI'].dropna()
+    if not rsi_series.empty:
+        curr_rsi_val = float(rsi_series.iloc[-1])
+        if curr_rsi_val >= 70:
+            rsi_zone = "Overbought Zone (>= 70)"
+        elif curr_rsi_val >= 50:
+            rsi_zone = "Bullish Momentum Zone (50-70)"
+        elif curr_rsi_val >= 30:
+            rsi_zone = "Bearish / Neutral Momentum Zone (30-50)"
+        else:
+            rsi_zone = "Oversold Zone (<= 30)"
+
+        rsi_min_idx = rsi_series.idxmin()
+        rsi_max_idx = rsi_series.idxmax()
+        rsi_min_val = float(rsi_series.loc[rsi_min_idx])
+        rsi_max_val = float(rsi_series.loc[rsi_max_idx])
+        rsi_min_price = float(hist.loc[rsi_min_idx, 'Close'])
+        rsi_max_price = float(hist.loc[rsi_max_idx, 'Close'])
+        rsi_min_date = rsi_min_idx.strftime('%b %d, %Y') if hasattr(rsi_min_idx, 'strftime') else str(rsi_min_idx)[:10]
+        rsi_max_date = rsi_max_idx.strftime('%b %d, %Y') if hasattr(rsi_max_idx, 'strftime') else str(rsi_max_idx)[:10]
+        rsi_avg_val = float(rsi_series.mean())
+
+        rsi_lines = [
+            f"Current RSI (14): {curr_rsi_val:.2f} at {plain_sym}{end_p:.2f} — currently in the {rsi_zone}.",
+            f"{period_label} RSI Low: {rsi_min_val:.2f} when stock traded at {plain_sym}{rsi_min_price:.2f} ({rsi_min_date}).",
+            f"{period_label} RSI High: {rsi_max_val:.2f} when stock traded at {plain_sym}{rsi_max_price:.2f} ({rsi_max_date}).",
+            f"{period_label} Average RSI: {rsi_avg_val:.2f}.",
+        ]
+
+    # 8. MACD Trend & Momentum Summary
+    macd_lines = []
+    if 'MACD' in hist.columns and 'Signal' in hist.columns:
+        macd_curr = float(hist['MACD'].iloc[-1])
+        sig_curr = float(hist['Signal'].iloc[-1])
+        spread_curr = macd_curr - sig_curr
+        spread_prev = float(hist['MACD'].iloc[-2] - hist['Signal'].iloc[-2]) if len(hist) >= 2 else spread_curr
+        spread_dir = "strengthening" if abs(spread_curr) > abs(spread_prev) else "narrowing"
+
+        macd_pos_pct = float((hist['MACD'] > 0).mean() * 100.0)
+        imm_signal = "Bullish momentum (MACD above Signal)" if spread_curr >= 0 else "Bearish momentum (MACD below Signal)"
+
+        diff_series = hist['MACD'] - hist['Signal']
+        sign_change = (diff_series * diff_series.shift(1)) < 0
+        cross_dates = hist.index[sign_change]
+        crossover_str = "No crossover recorded within this period."
+        if len(cross_dates) > 0:
+            last_cross_idx = cross_dates[-1]
+            cross_type = "Bullish Crossover" if diff_series.loc[last_cross_idx] >= 0 else "Bearish Crossover"
+            cross_price = float(hist.loc[last_cross_idx, 'Close'])
+            cross_date_str = last_cross_idx.strftime('%b %d, %Y') if hasattr(last_cross_idx, 'strftime') else str(last_cross_idx)[:10]
+            pct_since = ((end_p - cross_price) / cross_price) * 100.0
+            crossover_str = (
+                f"Latest Crossover: {cross_type} occurred on {cross_date_str} at {plain_sym}{cross_price:.2f} "
+                f"(stock is {pct_since:+.2f}% since then at {plain_sym}{end_p:.2f})."
+            )
+
+        macd_lines = [
+            f"Current Readings (at {plain_sym}{end_p:.2f}): MACD Line at {macd_curr:.4f} vs. Signal Line at {sig_curr:.4f} (Histogram spread: {spread_curr:+.4f}).",
+            crossover_str,
+            f"{period_label} Regime: The MACD line spent {macd_pos_pct:.1f}% of the {period_label} timeframe in positive territory (> 0).",
+            f"Immediate Signal: {imm_signal} (spread is {spread_dir} compared to prior session's {spread_prev:+.4f}).",
+        ]
     # Assemble PDF Document
     buf = BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=letter, rightMargin=36, leftMargin=36, topMargin=36, bottomMargin=36)
@@ -165,27 +303,45 @@ def generate_stock_pdf_bytes(
     story.append(Paragraph(f"• {_clean_text(trend_text)}", styles['Normal']))
     story.append(Spacer(1, 8))
 
+    def _add_bullet_section(sec_number, title, lines):
+        if not lines:
+            return sec_number
+        story.append(Paragraph(f"<b>{sec_number}. {_clean_text(title)}</b>", styles['Heading2']))
+        for line in lines:
+            story.append(Paragraph(f"• {_clean_text(line)}", styles['Normal']))
+        story.append(Spacer(1, 8))
+        return sec_number + 1
+
     sec_num = 3
-    if holdings_lines:
-        story.append(Paragraph(f"<b>{sec_num}. Stock Ownership &amp; Holdings Summary</b>", styles['Heading2']))
-        sec_num += 1
-        for line in holdings_lines:
-            story.append(Paragraph(f"• {_clean_text(line)}", styles['Normal']))
+    sec_num = _add_bullet_section(sec_num, "Stock Ownership & Holdings Summary", holdings_lines)
+
+    if isinstance(insider_df, pd.DataFrame) and not insider_df.empty:
+        story.append(Paragraph("<b>Recent Insider Transactions (Top 5)</b>", styles['Heading3']))
+        sub_df = insider_df.head(5).copy()
+        cols = list(sub_df.columns[:4])
+        ins_rows = [[_clean_text(c) for c in cols]]
+        for _, r in sub_df.iterrows():
+            ins_rows.append([_clean_text(r[c])[:28] for c in cols])
+        ins_tbl = Table(ins_rows, colWidths=[130] * len(cols))
+        ins_tbl.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#2f5597')),
+            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+            ('GRID', (0, 0), (-1, -1), 0.4, colors.grey),
+            ('FONTSIZE', (0, 0), (-1, -1), 8),
+            ('PADDING', (0, 0), (-1, -1), 4),
+        ]))
+        story.append(ins_tbl)
         story.append(Spacer(1, 8))
 
-    if liquidity_lines:
-        story.append(Paragraph(f"<b>{sec_num}. Outside Share Liquidity &amp; Free-Float Supply</b>", styles['Heading2']))
-        sec_num += 1
-        for line in liquidity_lines:
-            story.append(Paragraph(f"• {_clean_text(line)}", styles['Normal']))
-        story.append(Spacer(1, 8))
+    sec_num = _add_bullet_section(sec_num, "Outside Share Liquidity & Free-Float Supply", liquidity_lines)
+    sec_num = _add_bullet_section(sec_num, f"{period_label} Price Action & Support/Resistance Analysis", price_action_lines)
+    sec_num = _add_bullet_section(sec_num, f"{period_label} Moving Average (SMA) Analysis", sma_lines)
+    sec_num = _add_bullet_section(sec_num, f"{period_label} Volume Activity Summary", volume_lines)
+    sec_num = _add_bullet_section(sec_num, f"{period_label} RSI (14) Momentum Summary", rsi_lines)
+    sec_num = _add_bullet_section(sec_num, f"{period_label} MACD Trend & Momentum Summary", macd_lines)
 
-    story.append(Paragraph(f"<b>{sec_num}. {period_label} Technical, Support &amp; Resistance Analysis</b>", styles['Heading2']))
-    sec_num += 1
-    for summary in tech_summaries:
-        story.append(Paragraph(f"• {_clean_text(summary)}", styles['Normal']))
-
-    # Page 2: 4-Panel Technical Charts with Support & Resistance Overlays
+    # Technical Charts Page
     story.append(PageBreak())
     story.append(Paragraph(f"<b>{sec_num}. Technical Charts with Support &amp; Resistance ({period_label})</b>", styles['Heading2']))
 
