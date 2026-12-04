@@ -2,8 +2,7 @@ import re
 from io import BytesIO
 import pandas as pd
 import matplotlib.pyplot as plt
-from reportlab.lib.pagesizes import letter
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage, PageBreak
+from reportlab.platypus import Paragraph, Spacer, Table, TableStyle, Image as RLImage, PageBreak
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib import colors
 
@@ -11,6 +10,7 @@ try:
     from stock_analysis.pdf_letterhead import build_branded_pdf
 except ImportError:
     from pdf_letterhead import build_branded_pdf
+
 
 def _clean_text(text):
     """Replaces non-Latin1 currency glyphs with readable ASCII equivalents and strips markdown."""
@@ -53,7 +53,7 @@ def generate_stock_pdf_bytes(
     fast_data=None,
     holdings=None,
 ):
-    """Generates a complete, formatted PDF research report matching all dashboard sections."""
+    """Generates a complete, formatted PDF research report with TANAKALA AI SOLUTIONS letterhead."""
     info = info or {}
     fast_data = fast_data or {}
     holdings = holdings or {}
@@ -61,6 +61,7 @@ def generate_stock_pdf_bytes(
     plain_sym = currency_symbol.replace(r'\$', '$')
     plain_maj = major_symbol.replace(r'\$', '$')
     is_inr = '₹' in plain_maj or 'INR' in plain_maj.upper()
+
     # 1. Valuation & Fundamental Metrics
     metrics_dict = {
         "Current Price": f"{plain_sym}{current_price:.2f}",
@@ -102,7 +103,6 @@ def generate_stock_pdf_bytes(
     fx_rate = fast_data.get('usd_to_local') or info.get('usd_to_local')
     if fx_rate:
         holdings_lines.append(f"Insider Value Conversion Rate: 1 USD = {plain_maj}{float(fx_rate):.2f}")
-
     # 3. Outside Share Liquidity & Free-Float Supply
     is_subunit = fast_data.get('is_subunit', False)
     major_price = (current_price / 100.0) if (is_subunit and current_price) else current_price
@@ -153,6 +153,7 @@ def generate_stock_pdf_bytes(
         liquidity_lines.append(f"Average Daily Volume ({period_label}): {int(avg_vol):,} shares")
         if avg_vol > 0:
             liquidity_lines.append(f"Full Float Turnover Time: ~{float_shares / avg_vol:,.0f} trading days")
+
     # 4. Price Action, Support/Resistance & Session Breadth
     last = hist.iloc[-1]
     prev = hist.iloc[-2] if len(hist) >= 2 else last
@@ -270,9 +271,7 @@ def generate_stock_pdf_bytes(
             f"{period_label} Regime: The MACD line spent {macd_pos_pct:.1f}% of the {period_label} timeframe in positive territory (> 0).",
             f"Immediate Signal: {imm_signal} (spread is {spread_dir} compared to prior session's {spread_prev:+.4f}).",
         ]
-    # Assemble PDF Document
-    buf = BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=letter, rightMargin=36, leftMargin=36, topMargin=36, bottomMargin=36)
+    # Assemble PDF Story Elements
     styles = getSampleStyleSheet()
     story = []
 
@@ -281,7 +280,7 @@ def generate_stock_pdf_bytes(
         styles['Normal']
     ))
     story.append(Spacer(1, 2))
-    story.append(Paragraph(f"<b>SRINIVASTA Stock Research Report: {_clean_text(long_name)} ({symbol})</b>", styles['Title']))
+    story.append(Paragraph(f"<b>{_clean_text(long_name)} ({symbol})</b>", styles['Title']))
     story.append(Paragraph(f"Timeframe: <b>{period_label}</b> | {_clean_text(formatted_time)}", styles['Normal']))
     story.append(Spacer(1, 10))
 
@@ -397,6 +396,5 @@ def generate_stock_pdf_bytes(
         "<i>Disclaimer: Investments in securities are subject to market risks. Generated for informational purposes only.</i>",
         styles['Italic']
     ))
-    doc.build(story)
-    buf.seek(0)
-    return buf.getvalue()
+
+    return build_branded_pdf(story, generated_time=formatted_time)
