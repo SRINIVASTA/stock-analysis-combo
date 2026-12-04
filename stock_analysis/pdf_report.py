@@ -6,9 +6,11 @@ from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage, PageBreak
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib import colors
-from pdf_letterhead import build_branded_pdf  # <-- Add this line here
 
-
+try:
+    from stock_analysis.pdf_letterhead import build_branded_pdf
+except ImportError:
+    from pdf_letterhead import build_branded_pdf
 
 def _clean_text(text):
     """Replaces non-Latin1 currency glyphs with readable ASCII equivalents and strips markdown."""
