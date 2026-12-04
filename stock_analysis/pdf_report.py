@@ -44,7 +44,7 @@ def _get_groq_api_key() -> str | None:
 
 @lru_cache(maxsize=64)
 def _translate_bulk_cached(joined_text: str, lang_code: str) -> tuple[str, ...]:
-    """Translates all report strings in a SINGLE fast Groq call using openai/gpt-oss-120b."""
+    """Translates report strings in compact chunks using openai/gpt-oss-120b (low reasoning)."""
     items = joined_text.split("\n|||\n")
     target_lang = LANG_NAMES.get(lang_code, lang_code)
     api_key = _get_groq_api_key()
@@ -53,34 +53,59 @@ def _translate_bulk_cached(joined_text: str, lang_code: str) -> tuple[str, ...]:
         return tuple(items)
 
     client = Groq(api_key=api_key)
-    payload = {str(i): text for i, text in enumerate(items)}
-    prompt = (
-        f"Translate all values in this JSON object from English to natural financial {target_lang}. "
-        "Keep all numbers, currency codes (INR, USD), dates, percentages, and stock symbols (SMA, RSI, MACD, EPS, ROE, P/E) accurate. "
-        "Output ONLY a valid JSON object with the exact same string keys and no extra commentary.\n\n"
-        f"{json.dumps(payload, ensure_ascii=False)}"
-    )
+    translated_all = list(items)
+    chunk_size = 18  # Keeps output well under Groq free-tier 1000 OTPM limit
 
-    errors = []
-    for model_id in ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"):
-        try:
-            resp = client.chat.completions.create(
-                model=model_id,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            raw_content = resp.choices[0].message.content.strip()
-            start_idx = raw_content.find("{")
-            end_idx = raw_content.rfind("}")
-            if start_idx != -1 and end_idx != -1:
-                raw_content = raw_content[start_idx : end_idx + 1]
-            translated_map = json.loads(raw_content)
-            return tuple(str(translated_map.get(str(i), items[i])).strip() for i in range(len(items)))
-        except Exception as e:
-            errors.append(f"{model_id}: {e}")
-            continue
+    for start in range(0, len(items), chunk_size):
+        chunk = items[start : start + chunk_size]
+        numbered_block = "\n".join(f"{i}|||{txt}" for i, txt in enumerate(chunk))
+        prompt = (
+            f"Translate each line after '|||' from English to natural financial {target_lang}. "
+            "Keep the exact 'number|||' prefix on every line, and keep numbers, currency codes (INR, USD), "
+            "dates, percentages, and stock symbols (SMA, RSI, MACD, EPS, ROE, P/E) intact. "
+            "Output ONLY the translated lines:\n\n"
+            f"{numbered_block}"
+        )
 
-    st.error(f"❌ Groq translation failed ({lang_code}): {' | '.join(errors)}")
-    return tuple(items)
+        success = False
+        last_err = None
+        for model_id in ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"):
+            try:
+                kwargs = {
+                    "model": model_id,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "max_tokens": 900,
+                }
+                if model_id.startswith("openai/gpt-oss"):
+                    kwargs["reasoning_effort"] = "low"
+
+                resp = client.chat.completions.create(**kwargs)
+                raw = (resp.choices[0].message.content or "").strip()
+                if not raw:
+                    raise ValueError("Empty content returned")
+
+                parsed = {}
+                for line in raw.splitlines():
+                    if "|||" in line:
+                        idx_str, val = line.split("|||", 1)
+                        idx_clean = re.sub(r"\D", "", idx_str)
+                        if idx_clean.isdigit():
+                            parsed[int(idx_clean)] = val.strip()
+
+                if len(parsed) >= max(1, len(chunk) // 2):
+                    for i in range(len(chunk)):
+                        if i in parsed and parsed[i]:
+                            translated_all[start + i] = parsed[i]
+                    success = True
+                    break
+            except Exception as e:
+                last_err = f"{model_id}: {e}"
+                continue
+
+        if not success and last_err:
+            st.error(f"❌ Groq chunk translation failed ({lang_code}): {last_err}")
+
+    return tuple(translated_all)
 
 def _fmt_shares(num, is_inr=False):
     """Formats share counts with Indian Crores (Cr) when applicable."""
